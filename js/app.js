@@ -1,5 +1,10 @@
 import { loadSettings, saveSettings, applySettings } from './settings.js';
 import {
+  isSpeechSynthesisSupported,
+  getEnglishVoices,
+  speakVoicePreview,
+} from './tts.js';
+import {
   renderLibraryView,
   renderEpisodeListView,
   renderReaderView,
@@ -68,6 +73,76 @@ const fontSizeVal = document.getElementById('setting-font-size-val');
 const lineHeightInput = document.getElementById('setting-line-height');
 const lineHeightVal = document.getElementById('setting-line-height-val');
 const themeChoiceBtns = Array.from(document.querySelectorAll('[data-theme-choice]'));
+const voiceSelect = document.getElementById('setting-voice');
+const voicePreviewBtn = document.getElementById('voice-preview-btn');
+const voiceHintEl = document.getElementById('setting-voice-hint');
+
+const settingsListeners = new Set();
+const beforePreviewListeners = new Set();
+
+function populateVoiceOptions() {
+  if (!voiceSelect || !voicePreviewBtn || !voiceHintEl) return;
+
+  if (!isSpeechSynthesisSupported()) {
+    voiceSelect.innerHTML = '';
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '未対応のブラウザ';
+    voiceSelect.appendChild(opt);
+    voiceSelect.disabled = true;
+    voicePreviewBtn.disabled = true;
+    voiceHintEl.textContent = 'このブラウザは音声読み上げ（Web Speech API）に対応していません。';
+    voiceHintEl.hidden = false;
+    return;
+  }
+
+  const voices = getEnglishVoices();
+  voiceSelect.disabled = false;
+  voicePreviewBtn.disabled = false;
+  voiceSelect.innerHTML = '';
+
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = '自動（デフォルト）';
+  voiceSelect.appendChild(autoOpt);
+
+  for (const voice of voices) {
+    const opt = document.createElement('option');
+    opt.value = voice.voiceURI;
+    opt.textContent = `${voice.name} (${voice.lang})`;
+    voiceSelect.appendChild(opt);
+  }
+
+  const savedURI = currentSettings.voiceURI || '';
+  const hasSavedMatch = savedURI && voices.some((v) => v.voiceURI === savedURI);
+
+  if (hasSavedMatch) {
+    voiceSelect.value = savedURI;
+    voiceHintEl.hidden = true;
+  } else if (voices.length === 0) {
+    voiceSelect.value = '';
+    voiceHintEl.textContent = '利用可能な英語音声を読み込み中です…';
+    voiceHintEl.hidden = false;
+  } else if (savedURI) {
+    voiceSelect.value = '';
+    voiceHintEl.textContent = '保存された音声が見つからないため、デフォルト音声を使用します。';
+    voiceHintEl.hidden = false;
+  } else {
+    voiceSelect.value = '';
+    voiceHintEl.hidden = true;
+  }
+}
+
+if (isSpeechSynthesisSupported()) {
+  populateVoiceOptions();
+  if (typeof window.speechSynthesis.addEventListener === 'function') {
+    window.speechSynthesis.addEventListener('voiceschanged', populateVoiceOptions);
+  } else if ('onvoiceschanged' in window.speechSynthesis) {
+    window.speechSynthesis.onvoiceschanged = populateVoiceOptions;
+  }
+} else {
+  populateVoiceOptions();
+}
 
 function syncSettingsModalUi() {
   fontSizeInput.value = String(currentSettings.fontSize);
@@ -80,11 +155,20 @@ function syncSettingsModalUi() {
     btn.classList.toggle('is-selected', selected);
     btn.setAttribute('aria-checked', selected ? 'true' : 'false');
   });
+
+  populateVoiceOptions();
 }
 
 function updateSettings(partial) {
   currentSettings = saveSettings(partial);
   syncSettingsModalUi();
+  settingsListeners.forEach((listener) => {
+    try {
+      listener(currentSettings);
+    } catch {
+      // ignore listener errors
+    }
+  });
   return currentSettings;
 }
 
@@ -135,6 +219,28 @@ document.getElementById('line-height-inc').addEventListener('click', () => {
   updateSettings({ lineHeight: Number((currentSettings.lineHeight + 0.1).toFixed(1)) });
 });
 
+voiceSelect.addEventListener('change', () => {
+  updateSettings({ voiceURI: voiceSelect.value });
+});
+
+voicePreviewBtn.addEventListener('click', () => {
+  beforePreviewListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+  });
+  const ok = speakVoicePreview(
+    currentSettings.voiceURI,
+    currentSettings.speechRate,
+    'Hello, this is a sample voice.'
+  );
+  if (!ok) {
+    showToast('このブラウザは音声読み上げに対応していません。', 'error');
+  }
+});
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!settingsModal.hidden) closeSettingsModal();
@@ -180,6 +286,14 @@ const ctx = {
   openSettingsModal,
   getSettings: () => currentSettings,
   updateSettings,
+  onSettingsChange: (listener) => {
+    settingsListeners.add(listener);
+    return () => settingsListeners.delete(listener);
+  },
+  onBeforePreview: (listener) => {
+    beforePreviewListeners.add(listener);
+    return () => beforePreviewListeners.delete(listener);
+  },
 };
 
 async function renderCurrentRoute() {

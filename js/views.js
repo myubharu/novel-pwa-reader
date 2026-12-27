@@ -714,6 +714,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
 
   const tts = new TtsController({
     rate: currentSettings.speechRate,
+    voiceURI: currentSettings.voiceURI,
     onStateChange: (state) => {
       if (!state.supported) {
         const inner = container.querySelector('#tts-bar-inner');
@@ -764,6 +765,18 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     chapter.paragraphs.map((p) => p.en),
     initialParagraphIdx
   );
+
+  const unsubscribeSettings = ctx.onSettingsChange((nextSettings) => {
+    if (nextSettings.voiceURI !== tts.voiceURI) {
+      tts.setVoiceURI(nextSettings.voiceURI);
+    }
+  });
+
+  const unsubscribePreview = ctx.onBeforePreview(() => {
+    if (tts.status === 'playing') {
+      tts.pause();
+    }
+  });
 
   if (tts.supported) {
     let userSteppedTts = false;
@@ -900,6 +913,8 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     window.removeEventListener('scroll', onScroll);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', onPageHide);
-    tts.stop({ silent: true });
+    unsubscribeSettings();
+    unsubscribePreview();
+    tts.destroy();
   };
 }

@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS = {
   fontSize: 18,
   lineHeight: 1.8,
   speechRate: 1.0,
+  voiceURI: '',
 };
 
 const THEME_COLORS = {
@@ -34,6 +35,10 @@ export function loadSettings() {
       speechRate: VALID_RATES.includes(Number(parsed.speechRate))
         ? Number(parsed.speechRate)
         : DEFAULT_SETTINGS.speechRate,
+      voiceURI:
+        typeof parsed.voiceURI === 'string'
+          ? parsed.voiceURI
+          : DEFAULT_SETTINGS.voiceURI,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -56,6 +61,12 @@ export function saveSettings(partial) {
       partial.speechRate !== undefined && VALID_RATES.includes(Number(partial.speechRate))
         ? Number(partial.speechRate)
         : current.speechRate,
+    voiceURI:
+      partial.voiceURI !== undefined
+        ? typeof partial.voiceURI === 'string'
+          ? partial.voiceURI
+          : ''
+        : current.voiceURI,
   };
 
   try {

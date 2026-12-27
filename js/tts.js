@@ -1,10 +1,71 @@
+export function isSpeechSynthesisSupported() {
+  return (
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    typeof window.SpeechSynthesisUtterance === 'function'
+  );
+}
+
+function normalizeLang(lang) {
+  return String(lang || '').replace('_', '-').toLowerCase();
+}
+
+export function getEnglishVoices() {
+  if (!isSpeechSynthesisSupported()) return [];
+  const voices = window.speechSynthesis.getVoices() || [];
+  return voices
+    .filter((v) => v && typeof v.lang === 'string' && v.lang.toLowerCase().startsWith('en'))
+    .sort((a, b) => {
+      const langCmp = normalizeLang(a.lang).localeCompare(normalizeLang(b.lang));
+      if (langCmp !== 0) return langCmp;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+}
+
+export function resolveEnglishVoice(preferredVoiceURI = '') {
+  if (!isSpeechSynthesisSupported()) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  if (voices.length === 0) return null;
+
+  if (preferredVoiceURI) {
+    const matched = voices.find((v) => v.voiceURI === preferredVoiceURI);
+    if (matched) return matched;
+  }
+
+  const preferred =
+    voices.find((v) => normalizeLang(v.lang) === 'en-us' && v.localService) ||
+    voices.find((v) => normalizeLang(v.lang) === 'en-us') ||
+    voices.find((v) => normalizeLang(v.lang).startsWith('en-') && v.localService) ||
+    voices.find((v) => normalizeLang(v.lang).startsWith('en'));
+
+  return preferred || null;
+}
+
+export function speakVoicePreview(
+  voiceURI = '',
+  rate = 1.0,
+  sampleText = 'Hello, this is a sample voice.'
+) {
+  if (!isSpeechSynthesisSupported()) return false;
+  window.speechSynthesis.cancel();
+
+  const voice = resolveEnglishVoice(voiceURI);
+  const utterance = new SpeechSynthesisUtterance(sampleText);
+  utterance.lang = voice ? voice.lang : 'en-US';
+  if (voice) {
+    utterance.voice = voice;
+  }
+  utterance.rate = Number(rate) || 1.0;
+
+  window.speechSynthesis.speak(utterance);
+  return true;
+}
+
 export class TtsController {
-  constructor({ rate = 1.0, onStateChange = () => {} } = {}) {
-    this.supported =
-      typeof window !== 'undefined' &&
-      'speechSynthesis' in window &&
-      typeof window.SpeechSynthesisUtterance === 'function';
+  constructor({ rate = 1.0, voiceURI = '', onStateChange = () => {} } = {}) {
+    this.supported = isSpeechSynthesisSupported();
     this.rate = rate;
+    this.voiceURI = typeof voiceURI === 'string' ? voiceURI : '';
     this.onStateChange = onStateChange;
 
     this.paragraphs = [];
@@ -12,29 +73,29 @@ export class TtsController {
     this.status = 'idle'; // 'idle' | 'playing' | 'paused'
     this._sessionId = 0;
     this._selectedVoice = null;
+    this._onVoicesChanged = () => {
+      this._pickEnglishVoice();
+    };
 
     if (this.supported) {
       this._pickEnglishVoice();
       if (typeof window.speechSynthesis.addEventListener === 'function') {
-        window.speechSynthesis.addEventListener('voiceschanged', () => {
-          this._pickEnglishVoice();
-        });
+        window.speechSynthesis.addEventListener('voiceschanged', this._onVoicesChanged);
       }
     }
   }
 
   _pickEnglishVoice() {
     if (!this.supported) return;
-    const voices = window.speechSynthesis.getVoices();
-    if (!voices || voices.length === 0) return;
+    this._selectedVoice = resolveEnglishVoice(this.voiceURI);
+  }
 
-    const preferred =
-      voices.find((v) => v.lang === 'en-US' && v.localService) ||
-      voices.find((v) => v.lang === 'en-US') ||
-      voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en-') && v.localService) ||
-      voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en'));
-
-    this._selectedVoice = preferred || null;
+  setVoiceURI(voiceURI) {
+    this.voiceURI = typeof voiceURI === 'string' ? voiceURI : '';
+    this._pickEnglishVoice();
+    if (this.status === 'playing') {
+      this._speakCurrent();
+    }
   }
 
   setParagraphs(paragraphs, initialIndex = 0) {
@@ -106,6 +167,16 @@ export class TtsController {
     }
   }
 
+  destroy() {
+    this.stop({ silent: true });
+    if (
+      this.supported &&
+      typeof window.speechSynthesis.removeEventListener === 'function'
+    ) {
+      window.speechSynthesis.removeEventListener('voiceschanged', this._onVoicesChanged);
+    }
+  }
+
   step(delta) {
     if (!this.supported || this.paragraphs.length === 0) return;
     const nextIndex = Math.min(
@@ -142,7 +213,11 @@ export class TtsController {
       return;
     }
 
-    if (!this._selectedVoice) {
+    // Re-resolve voice in case async voices loaded or user preference changed
+    if (
+      !this._selectedVoice ||
+      (this.voiceURI && this._selectedVoice.voiceURI !== this.voiceURI)
+    ) {
       this._pickEnglishVoice();
     }
 

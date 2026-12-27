@@ -109,7 +109,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font-family: inherit;
   color: inherit;
 }
@@ -935,12 +936,15 @@ button {
 .modal-dialog {
   width: 100%;
   max-width: 460px;
+  max-height: calc(100dvh - 24px);
   background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .modal-dialog {
@@ -953,6 +957,7 @@ button {
   justify-content: space-between;
   padding: 14px 16px;
   border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
 }
 
 .modal-title {
@@ -966,6 +971,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  overflow-y: auto;
 }
 
 .setting-group {
@@ -1055,6 +1061,48 @@ button {
   background: var(--bg-page);
   font-size: 0.82rem;
   font-weight: 700;
+}
+
+.voice-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-select {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.voice-select:disabled {
+  opacity: 0.6;
+}
+
+.voice-preview-btn {
+  flex-shrink: 0;
+  padding: 0 14px;
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+
+.voice-preview-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.setting-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
 }
 
 .setting-preview {

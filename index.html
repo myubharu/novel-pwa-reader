@@ -89,6 +89,17 @@
           </div>
         </div>
 
+        <div class="setting-group">
+          <label for="setting-voice" class="setting-label">読み上げ音声（英語）</label>
+          <div class="voice-control">
+            <select id="setting-voice" class="voice-select" aria-label="読み上げ音声を選択">
+              <option value="">自動（デフォルト）</option>
+            </select>
+            <button type="button" class="btn btn-secondary voice-preview-btn" id="voice-preview-btn">試聴</button>
+          </div>
+          <p id="setting-voice-hint" class="setting-hint" hidden></p>
+        </div>
+
         <div class="setting-preview" aria-hidden="true">
           <p class="preview-en">Reading a little English every day builds natural fluency over time.</p>
           <p class="preview-ja">毎日少しずつ英語を読むことで、自然な読解力が身につきます。</p>
