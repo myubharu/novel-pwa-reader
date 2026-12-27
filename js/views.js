@@ -7,6 +7,9 @@ import {
   markChapterOpened,
   setChapterRead,
   saveReadingPosition,
+  getAllDailyLogs,
+  recordChapterReadLog,
+  revertChapterReadLog,
 } from './db.js';
 import { readJsonFile, parseAndValidateWorkJson } from './importer.js';
 import { TtsController } from './tts.js';
@@ -17,6 +20,11 @@ import {
   formatWordCount,
   getMilestoneProgress,
 } from './wordCount.js';
+import {
+  getLocalDateKey,
+  computeDashboardStats,
+  formatCompactWords,
+} from './dashboard.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -53,13 +61,121 @@ const ICONS = {
   chevronRight: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
   chevronDown: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   book: `<svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>`,
+  flame: `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M13.5 2.3c.4 2.5-1.1 4.2-2.2 5.4-1.3 1.4-2.5 2.7-2.5 4.8 0 1.4.8 2.6 2 3.2-.4-.8-.3-1.9.4-2.8.4-.5.9-.9 1.3-1.4.2 1.2 1.1 2 1.8 2.8.8.9 1.2 1.8 1.2 2.9 0 1.3-.6 2.4-1.6 3.1 2.9-.7 5.1-3.3 5.1-6.5 0-3.1-1.9-5.5-3.4-7.4-.9-1.2-1.8-2.4-2.1-4.1zM12 21.5c-3.9 0-7-3-7-6.9 0-2.8 1.5-5.1 3.2-7 .4-.5 1.1-.1 1 .5-.3 1.5.2 2.7 1.1 3.6-.1-2.2 1.1-3.8 2.4-5.2 1.1-1.2 2-2.3 1.8-4.1 0-.4.4-.6.8-.4 2.4 1.6 4.7 4.7 4.7 9.6 0 5.5-3.6 9.9-8 9.9z"/></svg>`,
+  trophy: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
 };
 
 /* =========================================================
- * 1. Library View
+ * 1. Library View (Dashboard + Work List)
  * ========================================================= */
+function buildDashboardHtml(dailyLogs, dailyGoalWords) {
+  const stats = computeDashboardStats(dailyLogs, dailyGoalWords);
+  const goalLineBottom = Math.min(96, Math.max(4, (stats.dailyGoalWords / stats.chartMax) * 100));
+  const goalPercentLabel = `${Math.round(stats.goalPercent)}%`;
+  const todayDay = stats.days[stats.days.length - 1];
+
+  const barsHtml = stats.days
+    .map((day, idx) => {
+      const heightPct = day.words > 0
+        ? Math.max(4, Math.min(100, (day.words / stats.chartMax) * 100))
+        : 0;
+      const reachedGoal = day.words >= stats.dailyGoalWords;
+      return `
+        <button
+          type="button"
+          class="chart-col ${day.isToday ? 'is-today is-selected' : ''} ${reachedGoal ? 'is-goal-hit' : ''}"
+          data-chart-day-idx="${idx}"
+          aria-label="${escapeHtml(day.shortDate)}（${escapeHtml(day.weekday)}）: ${formatWordCount(day.words)} words"
+        >
+          <span class="chart-bar-value">${formatCompactWords(day.words)}</span>
+          <span class="chart-bar-slot">
+            <span class="chart-bar-fill ${day.words === 0 ? 'is-zero' : ''}" style="height: ${heightPct.toFixed(1)}%"></span>
+          </span>
+          <span class="chart-day-label">${escapeHtml(day.shortDate)}</span>
+          <span class="chart-weekday-label">${escapeHtml(day.weekday)}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  return {
+    stats,
+    html: `
+      <section class="dashboard-section" id="dashboard-section" aria-label="英語多読ダッシュボード">
+        <!-- Streak & Daily Goal -->
+        <div class="dashboard-card">
+          <div class="dashboard-card-top">
+            <div class="dashboard-title-row">
+              <span class="dashboard-card-label">今日の目標</span>
+              <span class="streak-badge ${stats.streak > 0 ? 'is-active' : ''}">
+                ${ICONS.flame}
+                <span>連続 ${stats.streak} 日</span>
+              </span>
+            </div>
+            ${
+              stats.goalAchieved
+                ? `<span class="goal-achieved-badge">${ICONS.trophy}<span>目標達成！</span></span>`
+                : `<span class="goal-remaining-text">あと ${formatWordCount(stats.remainingToday)} words</span>`
+            }
+          </div>
+          <div class="daily-goal-numbers">
+            <span class="daily-goal-ratio">
+              <strong>${formatWordCount(stats.todayWords)}</strong> / ${formatWordCount(stats.dailyGoalWords)} words
+            </span>
+            <span class="daily-goal-pct ${stats.goalAchieved ? 'is-achieved' : ''}">${goalPercentLabel}</span>
+          </div>
+          <div class="progress-track progress-track-lg" aria-hidden="true">
+            <div class="progress-fill ${stats.goalAchieved ? 'is-achieved' : ''}" style="width: ${stats.goalPercent.toFixed(1)}%"></div>
+          </div>
+        </div>
+
+        <!-- Last 7 Days Bar Chart -->
+        <div class="dashboard-card">
+          <div class="dashboard-card-top">
+            <span class="dashboard-card-label">最近7日間の読了語数</span>
+            <span class="chart-selected-readout" id="chart-selected-readout">
+              ${escapeHtml(todayDay.shortDate)}(${escapeHtml(todayDay.weekday)})：${formatWordCount(todayDay.words)} words
+            </span>
+          </div>
+          <div class="weekly-chart" role="group" aria-label="直近7日間の日別読了語数グラフ">
+            <div class="chart-plot-overlay" aria-hidden="true">
+              <div class="chart-goal-line" style="bottom: ${goalLineBottom.toFixed(1)}%">
+                <span class="chart-goal-tag">目標 ${formatCompactWords(stats.dailyGoalWords)}</span>
+              </div>
+            </div>
+            <div class="chart-columns">
+              ${barsHtml}
+            </div>
+          </div>
+        </div>
+
+        <!-- 7-Day Metrics (2-Column Mini Cards) -->
+        <div class="dashboard-metrics-grid">
+          <div class="metric-mini-card">
+            <span class="metric-mini-label">平均読書スピード</span>
+            <strong class="metric-mini-value">
+              ${stats.avgWpm !== null ? `${formatWordCount(stats.avgWpm)} <span class="metric-mini-unit">WPM</span>` : `-- <span class="metric-mini-unit">WPM</span>`}
+            </strong>
+            <span class="metric-mini-sub">直近7日間</span>
+          </div>
+          <div class="metric-mini-card">
+            <span class="metric-mini-label">日本語訳チラ見</span>
+            <strong class="metric-mini-value">
+              ${stats.avgJaPeeksPerChapter !== null ? `<span class="metric-mini-prefix">平均</span> ${stats.avgJaPeeksPerChapter} <span class="metric-mini-unit">回 / 話</span>` : `-- <span class="metric-mini-unit">回 / 話</span>`}
+            </strong>
+            <span class="metric-mini-sub">直近7日間</span>
+          </div>
+        </div>
+      </section>
+    `,
+  };
+}
+
 export async function renderLibraryView(container, ctx) {
-  const items = await getAllWorksWithProgress();
+  const [items, dailyLogs] = await Promise.all([
+    getAllWorksWithProgress(),
+    getAllDailyLogs(),
+  ]);
 
   const itemsWithWords = items.map(({ work, progress }) => ({
     work,
@@ -109,6 +225,8 @@ export async function renderLibraryView(container, ctx) {
       </div>
     </section>
   `;
+
+  let dashboardData = buildDashboardHtml(dailyLogs, ctx.getSettings().dailyGoalWords);
 
   const worksHtml =
     itemsWithWords.length === 0
@@ -193,11 +311,42 @@ export async function renderLibraryView(container, ctx) {
 
       ${wordSummaryHtml}
 
+      <div id="dashboard-host">${dashboardData.html}</div>
+
       <section aria-label="登録済み作品一覧">
         ${worksHtml}
       </section>
     </main>
   `;
+
+  function bindChartInteractions(stats) {
+    const readoutEl = container.querySelector('#chart-selected-readout');
+    const cols = Array.from(container.querySelectorAll('[data-chart-day-idx]'));
+    cols.forEach((col) => {
+      col.addEventListener('click', () => {
+        const idx = Number(col.getAttribute('data-chart-day-idx'));
+        const day = stats.days[idx];
+        if (!day) return;
+        cols.forEach((c) => c.classList.toggle('is-selected', c === col));
+        if (readoutEl) {
+          readoutEl.textContent = `${day.shortDate}(${day.weekday})：${formatWordCount(day.words)} words`;
+        }
+      });
+    });
+  }
+
+  bindChartInteractions(dashboardData.stats);
+
+  let lastGoalWords = ctx.getSettings().dailyGoalWords;
+  const unsubscribeSettings = ctx.onSettingsChange((nextSettings) => {
+    if (nextSettings.dailyGoalWords === lastGoalWords) return;
+    lastGoalWords = nextSettings.dailyGoalWords;
+    const host = container.querySelector('#dashboard-host');
+    if (!host) return;
+    dashboardData = buildDashboardHtml(dailyLogs, nextSettings.dailyGoalWords);
+    host.innerHTML = dashboardData.html;
+    bindChartInteractions(dashboardData.stats);
+  });
 
   container
     .querySelector('#open-settings-btn')
@@ -235,7 +384,7 @@ export async function renderLibraryView(container, ctx) {
 
     if (successMessages.length > 0) {
       ctx.showToast(successMessages.join(' / '), 'success');
-      await renderLibraryView(container, ctx);
+      ctx.navigate('#library');
     }
   });
 
@@ -257,11 +406,13 @@ export async function renderLibraryView(container, ctx) {
 
       await deleteWork(workId);
       ctx.showToast(`「${title}」を削除しました`);
-      await renderLibraryView(container, ctx);
+      ctx.navigate('#library');
     });
   });
 
-  return () => {};
+  return () => {
+    unsubscribeSettings();
+  };
 }
 
 /* =========================================================
@@ -417,6 +568,22 @@ export async function renderEpisodeListView(container, ctx, workId) {
 
       const updatedProgress = await setChapterRead(work.workId, chapterId, nextRead);
       const updatedReadSet = new Set(updatedProgress.readChapterIds);
+      const toggledWords = workWords.chapterWordMap.get(chapterId) || 0;
+      const todayKey = getLocalDateKey();
+
+      if (nextRead) {
+        await recordChapterReadLog({
+          date: todayKey,
+          words: toggledWords,
+          readingSeconds: 0,
+          jaPeekCount: 0,
+        });
+      } else {
+        await revertChapterReadLog({
+          date: todayKey,
+          words: toggledWords,
+        });
+      }
 
       btn.setAttribute('aria-pressed', nextRead ? 'true' : 'false');
       btn.classList.toggle('is-read', nextRead);
@@ -434,7 +601,6 @@ export async function renderEpisodeListView(container, ctx, workId) {
             : sum,
         0
       );
-      const toggledWords = workWords.chapterWordMap.get(chapterId) || 0;
 
       const statsEl = container.querySelector('#work-progress-stats');
       const wordStatsEl = container.querySelector('#work-word-stats');
@@ -657,6 +823,39 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
       : '最後まで読むと自動で既読になります';
   }
 
+  // Active Reading Timer (pauses when hidden/backgrounded) & JA Peek Counter
+  let accumulatedReadingMs = 0;
+  let timerStartedAt =
+    document.visibilityState === 'visible' ? Date.now() : null;
+  let jaPeekCount = 0;
+  let sessionLoggedRead = null;
+
+  function pauseReadingTimer() {
+    if (timerStartedAt !== null) {
+      accumulatedReadingMs += Math.max(0, Date.now() - timerStartedAt);
+      timerStartedAt = null;
+    }
+  }
+
+  function resumeReadingTimer() {
+    if (timerStartedAt === null && !isDisposed && document.visibilityState === 'visible') {
+      timerStartedAt = Date.now();
+    }
+  }
+
+  function getElapsedReadingSeconds() {
+    const activeMs =
+      timerStartedAt !== null ? Math.max(0, Date.now() - timerStartedAt) : 0;
+    return Math.round((accumulatedReadingMs + activeMs) / 1000);
+  }
+
+  function resetReadingMetrics() {
+    accumulatedReadingMs = 0;
+    timerStartedAt =
+      !isDisposed && document.visibilityState === 'visible' ? Date.now() : null;
+    jaPeekCount = 0;
+  }
+
   async function applyReadState(nextRead, { manual = false, silent = false } = {}) {
     if (isRead === nextRead) return;
     isRead = nextRead;
@@ -665,6 +864,37 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     }
     syncReadUi();
     await setChapterRead(work.workId, chapter.chapterId, nextRead);
+
+    const todayKey = getLocalDateKey();
+    if (nextRead) {
+      const elapsedSeconds = getElapsedReadingSeconds();
+      const recordedPeeks = jaPeekCount;
+      const logResult = await recordChapterReadLog({
+        date: todayKey,
+        words: chapterWordCount,
+        readingSeconds: elapsedSeconds,
+        jaPeekCount: recordedPeeks,
+      });
+      sessionLoggedRead = {
+        date: todayKey,
+        words: chapterWordCount,
+        readingSeconds: elapsedSeconds,
+        jaPeekCount: recordedPeeks,
+        wasValidWpm: logResult.isValidWpm,
+      };
+      resetReadingMetrics();
+    } else {
+      if (sessionLoggedRead && sessionLoggedRead.date === todayKey) {
+        await revertChapterReadLog(sessionLoggedRead);
+      } else {
+        await revertChapterReadLog({
+          date: todayKey,
+          words: chapterWordCount,
+        });
+      }
+      sessionLoggedRead = null;
+    }
+
     if (!silent) {
       const wordsSuffix = `（+${formatWordCount(chapterWordCount)} words）`;
       ctx.showToast(
@@ -701,6 +931,9 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     const nextOpen = !card.classList.contains('is-translated');
     card.classList.toggle('is-translated', nextOpen);
     card.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    if (nextOpen) {
+      jaPeekCount += 1;
+    }
     syncAllJaButton();
   }
 
@@ -721,6 +954,9 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
 
   toggleAllJaBtn.addEventListener('click', () => {
     const nextState = !allJaShown;
+    if (nextState) {
+      jaPeekCount += 1;
+    }
     paragraphCards.forEach((card) => {
       card.classList.toggle('is-translated', nextState);
       card.setAttribute('aria-expanded', nextState ? 'true' : 'false');
@@ -772,12 +1008,20 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
 
   function onVisibilityChange() {
     if (document.visibilityState === 'hidden') {
+      pauseReadingTimer();
       flushReadingPosition();
+    } else if (document.visibilityState === 'visible') {
+      resumeReadingTimer();
     }
   }
 
   function onPageHide() {
+    pauseReadingTimer();
     flushReadingPosition();
+  }
+
+  function onPageShow() {
+    resumeReadingTimer();
   }
 
   // TTS Controller
@@ -962,6 +1206,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
       window.addEventListener('scroll', onScroll, { passive: true });
       document.addEventListener('visibilitychange', onVisibilityChange);
       window.addEventListener('pagehide', onPageHide);
+      window.addEventListener('pageshow', onPageShow);
 
       // Attach IntersectionObserver after layout & initial jump settle
       observerTimer = setTimeout(() => {
@@ -988,6 +1233,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
 
   // Cleanup when leaving Reader View
   return () => {
+    pauseReadingTimer();
     flushReadingPosition();
     isDisposed = true;
     if (savePosTimer) clearTimeout(savePosTimer);
@@ -996,6 +1242,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     window.removeEventListener('scroll', onScroll);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', onPageHide);
+    window.removeEventListener('pageshow', onPageShow);
     unsubscribeSettings();
     unsubscribePreview();
     tts.destroy();

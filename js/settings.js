@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS = {
   lineHeight: 1.8,
   speechRate: 1.0,
   voiceURI: '',
+  dailyGoalWords: 1000,
 };
 
 const THEME_COLORS = {
@@ -39,6 +40,9 @@ export function loadSettings() {
         typeof parsed.voiceURI === 'string'
           ? parsed.voiceURI
           : DEFAULT_SETTINGS.voiceURI,
+      dailyGoalWords: Math.round(
+        clamp(parsed.dailyGoalWords, 100, 100000, DEFAULT_SETTINGS.dailyGoalWords)
+      ),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -67,6 +71,10 @@ export function saveSettings(partial) {
           ? partial.voiceURI
           : ''
         : current.voiceURI,
+    dailyGoalWords:
+      partial.dailyGoalWords !== undefined
+        ? Math.round(clamp(partial.dailyGoalWords, 100, 100000, current.dailyGoalWords))
+        : current.dailyGoalWords,
   };
 
   try {

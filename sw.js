@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'novel-pwa-reader-v3';
+const CACHE_VERSION = 'novel-pwa-reader-v4';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -6,6 +6,7 @@ const APP_SHELL_ASSETS = [
   './manifest.json',
   './css/style.css',
   './js/app.js',
+  './js/dashboard.js',
   './js/db.js',
   './js/importer.js',
   './js/settings.js',

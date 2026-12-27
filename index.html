@@ -100,6 +100,33 @@
           <p id="setting-voice-hint" class="setting-hint" hidden></p>
         </div>
 
+        <div class="setting-group">
+          <div class="setting-label-row">
+            <label for="setting-daily-goal" class="setting-label">1日の目標語数</label>
+            <span id="setting-daily-goal-val" class="setting-value">1,000 words</span>
+          </div>
+          <div class="goal-control">
+            <input
+              type="number"
+              id="setting-daily-goal"
+              class="goal-number-input"
+              min="100"
+              max="100000"
+              step="100"
+              inputmode="numeric"
+              value="1000"
+            >
+            <span class="goal-input-unit">words / 日</span>
+          </div>
+          <div class="goal-presets" role="group" aria-label="目標語数のプリセット">
+            <button type="button" class="goal-preset-chip" data-goal-preset="500">500</button>
+            <button type="button" class="goal-preset-chip" data-goal-preset="1000">1,000</button>
+            <button type="button" class="goal-preset-chip" data-goal-preset="2000">2,000</button>
+            <button type="button" class="goal-preset-chip" data-goal-preset="3000">3,000</button>
+            <button type="button" class="goal-preset-chip" data-goal-preset="5000">5,000</button>
+          </div>
+        </div>
+
         <div class="setting-preview" aria-hidden="true">
           <p class="preview-en">Reading a little English every day builds natural fluency over time.</p>
           <p class="preview-ja">毎日少しずつ英語を読むことで、自然な読解力が身につきます。</p>

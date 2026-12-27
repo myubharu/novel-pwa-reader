@@ -1,7 +1,12 @@
 const DB_NAME = 'novel-pwa-reader-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_WORKS = 'works';
 const STORE_PROGRESS = 'progress';
+const STORE_DAILY_LOGS = 'dailyLogs';
+
+const MIN_VALID_READING_SECONDS = 5;
+const MIN_VALID_WPM = 20;
+const MAX_VALID_WPM = 500;
 
 const chapterCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -55,6 +60,9 @@ export function openDB() {
       }
       if (!db.objectStoreNames.contains(STORE_PROGRESS)) {
         db.createObjectStore(STORE_PROGRESS, { keyPath: 'workId' });
+      }
+      if (!db.objectStoreNames.contains(STORE_DAILY_LOGS)) {
+        db.createObjectStore(STORE_DAILY_LOGS, { keyPath: 'date' });
       }
     };
 
@@ -256,4 +264,151 @@ export async function saveReadingPosition(workId, chapterId, paragraphIndex, scr
   store.put(progress);
   await txDone(tx);
   return progress;
+}
+
+function createEmptyDailyLog(date) {
+  return {
+    date,
+    words: 0,
+    chapters: 0,
+    readingSeconds: 0,
+    jaPeekCount: 0,
+    validWpmWords: 0,
+    validWpmSeconds: 0,
+  };
+}
+
+function normalizeDailyLog(date, record) {
+  if (!record) return createEmptyDailyLog(date);
+  const words = Math.max(0, Math.round(Number(record.words) || 0));
+  const chapters = Math.max(0, Math.round(Number(record.chapters) || 0));
+  const readingSeconds = Math.max(0, Math.round(Number(record.readingSeconds) || 0));
+  const jaPeekCount = Math.max(0, Math.round(Number(record.jaPeekCount) || 0));
+  const validWpmWords =
+    typeof record.validWpmWords === 'number'
+      ? Math.max(0, Math.round(record.validWpmWords))
+      : readingSeconds > 0
+        ? words
+        : 0;
+  const validWpmSeconds =
+    typeof record.validWpmSeconds === 'number'
+      ? Math.max(0, Math.round(record.validWpmSeconds))
+      : readingSeconds;
+
+  return {
+    date,
+    words,
+    chapters,
+    readingSeconds,
+    jaPeekCount,
+    validWpmWords,
+    validWpmSeconds,
+  };
+}
+
+export function evaluateReadingWpm(words, readingSeconds) {
+  const safeWords = Math.max(0, Math.round(Number(words) || 0));
+  const safeSeconds = Math.max(0, Math.round(Number(readingSeconds) || 0));
+  if (safeWords <= 0 || safeSeconds < MIN_VALID_READING_SECONDS) {
+    return { isValid: false, wpm: null };
+  }
+  const wpm = safeWords / (safeSeconds / 60);
+  if (wpm < MIN_VALID_WPM || wpm > MAX_VALID_WPM) {
+    return { isValid: false, wpm: null };
+  }
+  return { isValid: true, wpm: Math.round(wpm) };
+}
+
+export async function getAllDailyLogs() {
+  const db = await openDB();
+  const tx = db.transaction([STORE_DAILY_LOGS], 'readonly');
+  const records = await reqToPromise(tx.objectStore(STORE_DAILY_LOGS).getAll());
+  return records
+    .filter((r) => r && typeof r.date === 'string')
+    .map((r) => normalizeDailyLog(r.date, r))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export async function recordChapterReadLog({
+  date,
+  words = 0,
+  readingSeconds = 0,
+  jaPeekCount = 0,
+}) {
+  const safeWords = Math.max(0, Math.round(Number(words) || 0));
+  const safeSeconds = Math.max(0, Math.round(Number(readingSeconds) || 0));
+  const safePeeks = Math.max(0, Math.round(Number(jaPeekCount) || 0));
+  const wpmCheck = evaluateReadingWpm(safeWords, safeSeconds);
+
+  const db = await openDB();
+  const tx = db.transaction([STORE_DAILY_LOGS], 'readwrite');
+  const store = tx.objectStore(STORE_DAILY_LOGS);
+  const existing = await reqToPromise(store.get(date));
+  const log = normalizeDailyLog(date, existing);
+
+  log.words += safeWords;
+  log.chapters += 1;
+  log.jaPeekCount += safePeeks;
+  if (wpmCheck.isValid) {
+    log.readingSeconds += safeSeconds;
+    log.validWpmWords += safeWords;
+    log.validWpmSeconds += safeSeconds;
+  }
+
+  store.put(log);
+  await txDone(tx);
+
+  return {
+    log,
+    isValidWpm: wpmCheck.isValid,
+    wpm: wpmCheck.wpm,
+  };
+}
+
+export async function revertChapterReadLog({
+  date,
+  words = 0,
+  readingSeconds = 0,
+  jaPeekCount = 0,
+  wasValidWpm = false,
+}) {
+  const safeWords = Math.max(0, Math.round(Number(words) || 0));
+  const safeSeconds = Math.max(0, Math.round(Number(readingSeconds) || 0));
+  const safePeeks = Math.max(0, Math.round(Number(jaPeekCount) || 0));
+
+  const db = await openDB();
+  const tx = db.transaction([STORE_DAILY_LOGS], 'readwrite');
+  const store = tx.objectStore(STORE_DAILY_LOGS);
+  const existing = await reqToPromise(store.get(date));
+  if (!existing) {
+    await txDone(tx);
+    return null;
+  }
+
+  const log = normalizeDailyLog(date, existing);
+  log.words = Math.max(0, log.words - safeWords);
+  log.chapters = Math.max(0, log.chapters - 1);
+  log.jaPeekCount = Math.max(0, log.jaPeekCount - safePeeks);
+
+  if (wasValidWpm) {
+    log.readingSeconds = Math.max(0, log.readingSeconds - safeSeconds);
+    log.validWpmWords = Math.max(0, log.validWpmWords - safeWords);
+    log.validWpmSeconds = Math.max(0, log.validWpmSeconds - safeSeconds);
+  }
+
+  if (log.validWpmWords > log.words) {
+    log.validWpmWords = log.words;
+  }
+  if (log.validWpmWords === 0 || log.chapters === 0) {
+    log.validWpmWords = 0;
+    log.validWpmSeconds = 0;
+    log.readingSeconds = 0;
+  }
+  if (log.chapters === 0) {
+    log.jaPeekCount = 0;
+  }
+
+  store.put(log);
+  await txDone(tx);
+  return log;
 }

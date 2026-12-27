@@ -76,6 +76,9 @@ const themeChoiceBtns = Array.from(document.querySelectorAll('[data-theme-choice
 const voiceSelect = document.getElementById('setting-voice');
 const voicePreviewBtn = document.getElementById('voice-preview-btn');
 const voiceHintEl = document.getElementById('setting-voice-hint');
+const dailyGoalInput = document.getElementById('setting-daily-goal');
+const dailyGoalVal = document.getElementById('setting-daily-goal-val');
+const goalPresetBtns = Array.from(document.querySelectorAll('[data-goal-preset]'));
 
 const settingsListeners = new Set();
 const beforePreviewListeners = new Set();
@@ -155,6 +158,19 @@ function syncSettingsModalUi() {
     btn.classList.toggle('is-selected', selected);
     btn.setAttribute('aria-checked', selected ? 'true' : 'false');
   });
+
+  if (dailyGoalInput && dailyGoalVal) {
+    if (document.activeElement !== dailyGoalInput) {
+      dailyGoalInput.value = String(currentSettings.dailyGoalWords);
+    }
+    dailyGoalVal.textContent = `${currentSettings.dailyGoalWords.toLocaleString('en-US')} words`;
+    goalPresetBtns.forEach((btn) => {
+      const preset = Number(btn.getAttribute('data-goal-preset'));
+      const active = preset === currentSettings.dailyGoalWords;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
 
   populateVoiceOptions();
 }
@@ -239,6 +255,33 @@ voicePreviewBtn.addEventListener('click', () => {
   if (!ok) {
     showToast('このブラウザは音声読み上げに対応していません。', 'error');
   }
+});
+
+if (dailyGoalInput) {
+  const commitDailyGoal = () => {
+    const parsed = Number(dailyGoalInput.value);
+    if (Number.isFinite(parsed) && parsed >= 100) {
+      updateSettings({ dailyGoalWords: parsed });
+    }
+  };
+  dailyGoalInput.addEventListener('input', commitDailyGoal);
+  dailyGoalInput.addEventListener('blur', () => {
+    const parsed = Number(dailyGoalInput.value);
+    if (!Number.isFinite(parsed) || parsed < 100) {
+      dailyGoalInput.value = String(currentSettings.dailyGoalWords);
+    } else {
+      updateSettings({ dailyGoalWords: parsed });
+      dailyGoalInput.value = String(currentSettings.dailyGoalWords);
+    }
+  });
+}
+
+goalPresetBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const preset = Number(btn.getAttribute('data-goal-preset'));
+    if (dailyGoalInput) dailyGoalInput.value = String(preset);
+    updateSettings({ dailyGoalWords: preset });
+  });
 });
 
 document.addEventListener('keydown', (e) => {
