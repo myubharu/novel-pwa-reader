@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'novel-pwa-reader-v2';
+const CACHE_VERSION = 'novel-pwa-reader-v3';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -11,6 +11,7 @@ const APP_SHELL_ASSETS = [
   './js/settings.js',
   './js/tts.js',
   './js/views.js',
+  './js/wordCount.js',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

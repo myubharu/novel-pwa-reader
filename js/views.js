@@ -11,6 +11,12 @@ import {
 import { readJsonFile, parseAndValidateWorkJson } from './importer.js';
 import { TtsController } from './tts.js';
 import { VALID_RATES } from './settings.js';
+import {
+  countChapterWords,
+  countWorkWords,
+  formatWordCount,
+  getMilestoneProgress,
+} from './wordCount.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -55,8 +61,57 @@ const ICONS = {
 export async function renderLibraryView(container, ctx) {
   const items = await getAllWorksWithProgress();
 
+  const itemsWithWords = items.map(({ work, progress }) => ({
+    work,
+    progress,
+    wordStats: countWorkWords(work, progress.readChapterIds),
+  }));
+
+  const cumulativeReadWords = itemsWithWords.reduce(
+    (sum, item) => sum + item.wordStats.readWords,
+    0
+  );
+  const milestone = getMilestoneProgress(cumulativeReadWords);
+  const milestonePercentLabel = milestone.completedAll
+    ? '100%'
+    : milestone.percent > 0 && milestone.percent < 0.1
+      ? '<0.1%'
+      : `${milestone.percent.toFixed(1).replace(/\.0$/, '')}%`;
+
+  const wordSummaryHtml = `
+    <section class="word-summary-card" aria-label="累計読了語数">
+      <div class="word-summary-header">
+        <span class="word-summary-label">累計読了語数</span>
+        <span class="milestone-badge">
+          ${
+            milestone.completedAll
+              ? `${formatWordCount(milestone.nextMilestone)}語 達成！`
+              : `目標 ${formatWordCount(milestone.nextMilestone)}語`
+          }
+        </span>
+      </div>
+      <div class="word-summary-count-row">
+        <strong class="word-summary-number">${formatWordCount(cumulativeReadWords)}</strong>
+        <span class="word-summary-unit">words</span>
+      </div>
+      <div class="progress-track progress-track-lg" aria-hidden="true">
+        <div class="progress-fill" style="width: ${milestone.percent.toFixed(2)}%"></div>
+      </div>
+      <div class="word-summary-footer">
+        <span>
+          ${
+            milestone.completedAll
+              ? `1,000,000語のマイルストーンを達成しました！`
+              : `次の目標まであと ${formatWordCount(milestone.remaining)}語`
+          }
+        </span>
+        <span class="word-summary-percent">${milestonePercentLabel}</span>
+      </div>
+    </section>
+  `;
+
   const worksHtml =
-    items.length === 0
+    itemsWithWords.length === 0
       ? `
         <div class="empty-state">
           <div class="empty-icon">${ICONS.book}</div>
@@ -69,8 +124,8 @@ export async function renderLibraryView(container, ctx) {
       `
       : `
         <div class="work-list">
-          ${items
-            .map(({ work, progress }) => {
+          ${itemsWithWords
+            .map(({ work, progress, wordStats }) => {
               const total = work.chapters.length;
               const chapterIdSet = new Set(work.chapters.map((c) => c.chapterId));
               const readCount = progress.readChapterIds.filter((id) =>
@@ -95,6 +150,7 @@ export async function renderLibraryView(container, ctx) {
                     </div>
                     <div class="work-meta-row">
                       <span>全 ${total} 話（既読 ${readCount} 話）</span>
+                      <span class="work-word-meta">${formatWordCount(wordStats.readWords)} / ${formatWordCount(wordStats.totalWords)} words</span>
                       <span>最終閲覧: ${escapeHtml(formatDateTime(progress.lastOpenedAt))}</span>
                     </div>
                     <div class="progress-track" aria-hidden="true">
@@ -134,6 +190,8 @@ export async function renderLibraryView(container, ctx) {
         </button>
         <p class="import-hint">同じ workId のJSONを再読み込みすると、しおり・既読履歴を保持したままチャプターを更新します。</p>
       </section>
+
+      ${wordSummaryHtml}
 
       <section aria-label="登録済み作品一覧">
         ${worksHtml}
@@ -222,6 +280,7 @@ export async function renderEpisodeListView(container, ctx, workId) {
   const total = work.chapters.length;
   const readCount = work.chapters.filter((ch) => readSet.has(ch.chapterId)).length;
   const percent = total > 0 ? Math.round((readCount / total) * 100) : 0;
+  const workWords = countWorkWords(work, progress.readChapterIds);
 
   const lastChapter = work.chapters.find((c) => c.chapterId === progress.lastChapterId);
   const quickTarget = lastChapter || work.chapters[0] || null;
@@ -237,6 +296,7 @@ export async function renderEpisodeListView(container, ctx, workId) {
       const isRead = readSet.has(ch.chapterId);
       const isLast = progress.lastChapterId === ch.chapterId;
       const pos = progress.chapterPositions[ch.chapterId];
+      const chWords = workWords.chapterWordMap.get(ch.chapterId) || 0;
       const resumeHint =
         pos && pos.paragraphIndex > 0 && !isRead
           ? `<span class="bookmark-pill">段落 ${pos.paragraphIndex + 1} まで</span>`
@@ -251,6 +311,7 @@ export async function renderEpisodeListView(container, ctx, workId) {
           >
             <div class="chapter-row-top">
               <span class="chapter-index-tag">第 ${idx + 1} 話</span>
+              <span class="chapter-word-tag">${formatWordCount(chWords)} words</span>
               ${isLast ? '<span class="bookmark-pill">しおり</span>' : ''}
               ${resumeHint}
             </div>
@@ -286,7 +347,10 @@ export async function renderEpisodeListView(container, ctx, workId) {
       <section class="work-summary-card">
         <div class="work-summary-meta">
           ${work.level ? `<span class="level-badge">${escapeHtml(work.level)}</span>` : '<span></span>'}
-          <span class="summary-stats" id="work-progress-stats">既読 ${readCount} / ${total} 話（${percent}%）</span>
+          <div class="summary-stats-group">
+            <span class="summary-stats" id="work-progress-stats">既読 ${readCount} / ${total} 話（${percent}%）</span>
+            <span class="summary-words" id="work-word-stats">読了 ${formatWordCount(workWords.readWords)} / ${formatWordCount(workWords.totalWords)} words</span>
+          </div>
         </div>
         <div class="progress-track">
           <div class="progress-fill" id="work-progress-fill" style="width: ${percent}%"></div>
@@ -363,12 +427,29 @@ export async function renderEpisodeListView(container, ctx, workId) {
 
       const newReadCount = work.chapters.filter((c) => updatedReadSet.has(c.chapterId)).length;
       const newPercent = total > 0 ? Math.round((newReadCount / total) * 100) : 0;
+      const newReadWords = work.chapters.reduce(
+        (sum, c) =>
+          updatedReadSet.has(c.chapterId)
+            ? sum + (workWords.chapterWordMap.get(c.chapterId) || 0)
+            : sum,
+        0
+      );
+      const toggledWords = workWords.chapterWordMap.get(chapterId) || 0;
+
       const statsEl = container.querySelector('#work-progress-stats');
+      const wordStatsEl = container.querySelector('#work-word-stats');
       const fillEl = container.querySelector('#work-progress-fill');
       if (statsEl) statsEl.textContent = `既読 ${newReadCount} / ${total} 話（${newPercent}%）`;
+      if (wordStatsEl) {
+        wordStatsEl.textContent = `読了 ${formatWordCount(newReadWords)} / ${formatWordCount(workWords.totalWords)} words`;
+      }
       if (fillEl) fillEl.style.width = `${newPercent}%`;
 
-      ctx.showToast(nextRead ? '既読にしました' : '未読に戻しました');
+      ctx.showToast(
+        nextRead
+          ? `既読にしました（+${formatWordCount(toggledWords)} words）`
+          : '未読に戻しました'
+      );
     });
   });
 
@@ -398,6 +479,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
   }
 
   const chapter = work.chapters[chapterIndex];
+  const chapterWordCount = countChapterWords(chapter);
   const prevChapter = chapterIndex > 0 ? work.chapters[chapterIndex - 1] : null;
   const nextChapter =
     chapterIndex + 1 < work.chapters.length ? work.chapters[chapterIndex + 1] : null;
@@ -473,7 +555,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
       <article>
         <div class="chapter-hero">
           <div class="chapter-hero-top">
-            <span class="chapter-counter">第 ${chapterIndex + 1} 話 / 全 ${work.chapters.length} 話</span>
+            <span class="chapter-counter">第 ${chapterIndex + 1} 話 / 全 ${work.chapters.length} 話・${formatWordCount(chapterWordCount)} words</span>
             <button type="button" class="reader-read-pill ${isRead ? 'is-read' : ''}" id="header-read-toggle-btn" aria-pressed="${isRead ? 'true' : 'false'}">
               ${isRead ? ICONS.check : ICONS.circle}
               <span>${isRead ? '既読' : '未読'}</span>
@@ -584,12 +666,13 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     syncReadUi();
     await setChapterRead(work.workId, chapter.chapterId, nextRead);
     if (!silent) {
+      const wordsSuffix = `（+${formatWordCount(chapterWordCount)} words）`;
       ctx.showToast(
         manual
           ? nextRead
-            ? '既読にしました'
+            ? `既読にしました${wordsSuffix}`
             : '未読に戻しました'
-          : '読了として既読マークを付けました'
+          : `読了として既読マークを付けました${wordsSuffix}`
       );
     }
   }
