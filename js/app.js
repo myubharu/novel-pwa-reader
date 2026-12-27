@@ -382,10 +382,24 @@ window.addEventListener('hashchange', renderCurrentRoute);
 
 /* ---------- Service Worker Registration ---------- */
 if ('serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let hasReloadedForUpdate = false;
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || hasReloadedForUpdate) return;
+    hasReloadedForUpdate = true;
+    window.location.reload();
+  });
+
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Service Worker registration requires HTTPS or localhost
-    });
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((registration) => {
+        registration.update().catch(() => {});
+      })
+      .catch(() => {
+        // Service Worker registration requires HTTPS or localhost
+      });
   });
 }
 

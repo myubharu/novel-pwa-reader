@@ -1,24 +1,51 @@
-export async function readJsonFile(file) {
-  if (!file) {
-    throw new Error('ファイルが選択されていません。');
-  }
-  if (typeof file.text === 'function') {
-    return file.text();
-  }
+function stripUtf8Bom(text) {
+  return String(text ?? '').replace(/^\uFEFF/, '');
+}
+
+function readViaFileReader(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('ファイルの読み込みに失敗しました。'));
+    reader.onload = () => resolve(stripUtf8Bom(reader.result));
+    reader.onerror = () => {
+      const err = reader.error;
+      const detail = err ? `${err.name}: ${err.message}` : 'FileReader read error';
+      reject(new Error(`ファイルの読み込みに失敗しました（${detail}）`));
+    };
+    reader.onabort = () => {
+      reject(new Error('ファイルの読み込みが中断されました。'));
+    };
     reader.readAsText(file, 'utf-8');
   });
 }
 
+export async function readJsonFile(file) {
+  if (!file) {
+    throw new Error('ファイルが選択されていません。');
+  }
+
+  // Do not check file.type or filename extension (Android Chrome often leaves them empty or generic)
+  if (typeof file.text === 'function') {
+    try {
+      const raw = await file.text();
+      return stripUtf8Bom(raw);
+    } catch {
+      // Fallback to FileReader if file.text() fails on Android content:// URIs
+      return readViaFileReader(file);
+    }
+  }
+
+  return readViaFileReader(file);
+}
+
 export function parseAndValidateWorkJson(rawText) {
+  const cleanedText = stripUtf8Bom(rawText);
+
   let data;
   try {
-    data = JSON.parse(rawText);
-  } catch {
-    throw new Error('JSONの書式が正しくありません。ファイル内容を確認してください。');
+    data = JSON.parse(cleanedText);
+  } catch (err) {
+    const detail = err && err.message ? ` (${err.message})` : '';
+    throw new Error(`JSONの書式が正しくありません。ファイル内容を確認してください${detail}`);
   }
 
   if (!data || typeof data !== 'object' || Array.isArray(data)) {

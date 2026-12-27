@@ -54,9 +54,25 @@ export function openDB() {
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      dbPromise = null;
+      reject(new Error('この環境では IndexedDB を利用できません。'));
+      return;
+    }
+
+    let settled = false;
+    let blockedTimer = null;
+    const clearBlockedTimer = () => {
+      if (blockedTimer !== null) {
+        clearTimeout(blockedTimer);
+        blockedTimer = null;
+      }
+    };
+
     const request = indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onupgradeneeded = (event) => {
+      clearBlockedTimer();
       const db = event.target.result;
       if (!db.objectStoreNames.contains(STORE_WORKS)) {
         db.createObjectStore(STORE_WORKS, { keyPath: 'workId' });
@@ -77,8 +93,52 @@ export function openDB() {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
+    request.onblocked = () => {
+      if (settled || blockedTimer !== null) return;
+      // Allow a brief grace period for other tabs to close via onversionchange
+      blockedTimer = setTimeout(() => {
+        blockedTimer = null;
+        if (settled) return;
+        settled = true;
+        dbPromise = null;
+        const err = new Error(
+          'IndexedDB の更新が別タブまたは旧セッションにブロックされています。他のタブを閉じて再試行してください。'
+        );
+        err.name = 'IndexedDBBlockedError';
+        reject(err);
+      }, 2500);
+    };
+
+    request.onsuccess = () => {
+      clearBlockedTimer();
+      const db = request.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          // ignore close errors
+        }
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      if (settled) {
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      settled = true;
+      resolve(db);
+    };
+
     request.onerror = () => {
+      clearBlockedTimer();
+      if (settled) return;
+      settled = true;
       dbPromise = null;
       reject(request.error || new Error('IndexedDB を開けませんでした'));
     };
@@ -152,66 +212,100 @@ export async function getProgress(workId) {
 
 export async function importWork(parsedWork) {
   const db = await openDB();
-  const tx = db.transaction([STORE_WORKS, STORE_PROGRESS], 'readwrite');
-  const worksStore = tx.objectStore(STORE_WORKS);
-  const progressStore = tx.objectStore(STORE_PROGRESS);
 
-  const existingWork = await reqToPromise(worksStore.get(parsedWork.workId));
-  const existingProgress = await reqToPromise(progressStore.get(parsedWork.workId));
-  const nowIso = new Date().toISOString();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_WORKS, STORE_PROGRESS], 'readwrite');
+    const worksStore = tx.objectStore(STORE_WORKS);
+    const progressStore = tx.objectStore(STORE_PROGRESS);
 
-  let addedCount = 0;
-  let updatedCount = 0;
-  let mergedChapters = [];
-  let mode = 'created';
+    let existingWork = undefined;
+    let existingProgress = undefined;
+    let completedGets = 0;
+    let resultPayload = null;
 
-  if (existingWork) {
-    mode = 'merged';
-    const chapterMap = new Map();
-    for (const ch of existingWork.chapters || []) {
-      chapterMap.set(ch.chapterId, ch);
-    }
+    const finalizePut = () => {
+      const nowIso = new Date().toISOString();
+      let addedCount = 0;
+      let updatedCount = 0;
+      let mergedChapters = [];
+      let mode = 'created';
 
-    for (const incoming of parsedWork.chapters) {
-      if (chapterMap.has(incoming.chapterId)) {
-        updatedCount += 1;
+      if (existingWork) {
+        mode = 'merged';
+        const chapterMap = new Map();
+        for (const ch of existingWork.chapters || []) {
+          chapterMap.set(ch.chapterId, ch);
+        }
+
+        for (const incoming of parsedWork.chapters) {
+          if (chapterMap.has(incoming.chapterId)) {
+            updatedCount += 1;
+          } else {
+            addedCount += 1;
+          }
+          chapterMap.set(incoming.chapterId, incoming);
+        }
+
+        mergedChapters = sortChaptersById([...chapterMap.values()]);
       } else {
-        addedCount += 1;
+        mergedChapters = sortChaptersById(parsedWork.chapters);
+        addedCount = mergedChapters.length;
       }
-      chapterMap.set(incoming.chapterId, incoming);
-    }
 
-    mergedChapters = sortChaptersById([...chapterMap.values()]);
-  } else {
-    mergedChapters = sortChaptersById(parsedWork.chapters);
-    addedCount = mergedChapters.length;
-  }
+      const workRecord = {
+        workId: parsedWork.workId,
+        title: parsedWork.title,
+        level: parsedWork.level,
+        updatedAt: parsedWork.updatedAt,
+        importedAt: nowIso,
+        chapters: mergedChapters,
+      };
 
-  const workRecord = {
-    workId: parsedWork.workId,
-    title: parsedWork.title,
-    level: parsedWork.level,
-    updatedAt: parsedWork.updatedAt,
-    importedAt: nowIso,
-    chapters: mergedChapters,
-  };
+      worksStore.put(workRecord);
 
-  worksStore.put(workRecord);
+      // Preserve existing bookmark & reading history on re-import
+      if (!existingProgress) {
+        progressStore.put(createEmptyProgress(parsedWork.workId));
+      }
 
-  // Preserve existing bookmark & reading history on re-import
-  if (!existingProgress) {
-    progressStore.put(createEmptyProgress(parsedWork.workId));
-  }
+      resultPayload = {
+        mode,
+        work: workRecord,
+        addedCount,
+        updatedCount,
+        totalChapters: mergedChapters.length,
+      };
+    };
 
-  await txDone(tx);
+    const onGetSuccess = () => {
+      completedGets += 1;
+      if (completedGets === 2) {
+        try {
+          finalizePut();
+        } catch (err) {
+          reject(err);
+        }
+      }
+    };
 
-  return {
-    mode,
-    work: workRecord,
-    addedCount,
-    updatedCount,
-    totalChapters: mergedChapters.length,
-  };
+    const workReq = worksStore.get(parsedWork.workId);
+    workReq.onsuccess = () => {
+      existingWork = workReq.result;
+      onGetSuccess();
+    };
+    workReq.onerror = () => reject(workReq.error);
+
+    const progressReq = progressStore.get(parsedWork.workId);
+    progressReq.onsuccess = () => {
+      existingProgress = progressReq.result;
+      onGetSuccess();
+    };
+    progressReq.onerror = () => reject(progressReq.error);
+
+    tx.oncomplete = () => resolve(resultPayload);
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB 保存に失敗しました'));
+    tx.onabort = () => reject(tx.error || new Error('トランザクションが中断されました'));
+  });
 }
 
 export async function deleteWork(workId) {

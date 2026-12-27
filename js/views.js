@@ -509,51 +509,65 @@ export async function renderLibraryView(container, ctx) {
  * 1.5 Import & Work Management View (#import)
  * ========================================================= */
 export async function renderImportView(container, ctx) {
-  const items = await getAllWorksWithProgress();
-  const itemsWithWords = items.map(({ work, progress }) => ({
-    work,
-    progress,
-    wordStats: countWorkWords(work, progress.readChapterIds),
-  }));
+  let initialLoadError = null;
+  let items = [];
+  try {
+    items = await getAllWorksWithProgress();
+  } catch (err) {
+    initialLoadError = err;
+  }
 
-  const manageListHtml =
-    itemsWithWords.length === 0
-      ? `<p class="manage-empty-note">登録済みの作品はまだありません。</p>`
-      : `
-        <div class="manage-work-list">
-          ${itemsWithWords
-            .map(({ work, wordStats }) => {
-              return `
-                <div class="manage-work-row">
-                  <div class="manage-work-info">
-                    <div class="manage-work-title-row">
-                      <span class="manage-work-title">${escapeHtml(work.title)}</span>
-                      ${
-                        work.level
-                          ? `<span class="level-badge">${escapeHtml(work.level)}</span>`
-                          : ''
-                      }
+  function buildManageListHtml(currentItems) {
+    const itemsWithWords = currentItems.map(({ work, progress }) => ({
+      work,
+      progress,
+      wordStats: countWorkWords(work, progress.readChapterIds),
+    }));
+
+    const listBody =
+      itemsWithWords.length === 0
+        ? `<p class="manage-empty-note">登録済みの作品はまだありません。</p>`
+        : `
+          <div class="manage-work-list">
+            ${itemsWithWords
+              .map(({ work, wordStats }) => {
+                return `
+                  <div class="manage-work-row">
+                    <div class="manage-work-info">
+                      <div class="manage-work-title-row">
+                        <span class="manage-work-title">${escapeHtml(work.title)}</span>
+                        ${
+                          work.level
+                            ? `<span class="level-badge">${escapeHtml(work.level)}</span>`
+                            : ''
+                        }
+                      </div>
+                      <span class="manage-work-meta">
+                        全 ${work.chapters.length} 話・${formatWordCount(wordStats.totalWords)} words
+                      </span>
                     </div>
-                    <span class="manage-work-meta">
-                      全 ${work.chapters.length} 話・${formatWordCount(wordStats.totalWords)} words
-                    </span>
+                    <button
+                      type="button"
+                      class="manage-delete-btn"
+                      data-delete-work="${escapeHtml(work.workId)}"
+                      data-delete-title="${escapeHtml(work.title)}"
+                      aria-label="${escapeHtml(work.title)} を削除"
+                    >
+                      ${ICONS.trash}
+                      <span>削除</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    class="manage-delete-btn"
-                    data-delete-work="${escapeHtml(work.workId)}"
-                    data-delete-title="${escapeHtml(work.title)}"
-                    aria-label="${escapeHtml(work.title)} を削除"
-                  >
-                    ${ICONS.trash}
-                    <span>削除</span>
-                  </button>
-                </div>
-              `;
-            })
-            .join('')}
-        </div>
-      `;
+                `;
+              })
+              .join('')}
+          </div>
+        `;
+
+    return `
+      <h2 class="section-heading">登録済み作品の管理（${itemsWithWords.length} 作品）</h2>
+      ${listBody}
+    `;
+  }
 
   container.innerHTML = `
     <header class="top-header">
@@ -569,18 +583,28 @@ export async function renderImportView(container, ctx) {
     <main class="page-content">
       <section class="import-card">
         <h2 class="import-card-title">JSONファイルの読み込み</h2>
-        <input type="file" id="json-file-input" accept=".json,application/json" multiple hidden>
-        <div class="dropzone" id="json-dropzone" role="button" tabindex="0" aria-label="JSONファイルをドロップまたは選択">
+        <input type="file" id="json-file-input" class="visually-hidden-file-input" multiple>
+        <div class="dropzone" id="json-dropzone" aria-label="JSONファイルをドロップまたは選択">
           <div class="dropzone-icon">${ICONS.upload}</div>
           <p class="dropzone-text">ここに JSON ファイルをドラッグ＆ドロップ<br>または下のボタンから選択</p>
-          <button type="button" class="btn btn-primary" id="import-json-btn">
+          <label for="json-file-input" class="btn btn-primary" id="import-json-btn" role="button" tabindex="0">
             ${ICONS.upload}
             <span>JSONファイルを選択する</span>
-          </button>
+          </label>
         </div>
         <p class="import-hint">
           同じ <code>workId</code> の JSON を再読み込みすると、既存のしおり・既読履歴・学習記録を保持したままチャプターを更新・追加します。
         </p>
+
+        <div class="diag-panel" aria-live="polite">
+          <div class="diag-panel-header">
+            <span class="diag-panel-title">読み込みログ（診断用）</span>
+            <button type="button" class="diag-clear-btn" id="diag-clear-btn">クリア</button>
+          </div>
+          <div class="diag-log-list" id="import-diag-log">
+            <div class="diag-log-empty">ファイルを選択すると、各工程の進行状況とエラー詳細がここに表示されます。</div>
+          </div>
+        </div>
 
         <details class="schema-guide">
           <summary class="schema-guide-summary">対応 JSON フォーマットの例を見る</summary>
@@ -605,12 +629,95 @@ export async function renderImportView(container, ctx) {
         </details>
       </section>
 
-      <section class="manage-section" aria-label="登録済み作品の管理">
-        <h2 class="section-heading">登録済み作品の管理（${itemsWithWords.length} 作品）</h2>
-        ${manageListHtml}
+      <section class="manage-section" id="manage-section-host" aria-label="登録済み作品の管理">
+        ${buildManageListHtml(items)}
       </section>
     </main>
   `;
+
+  const fileInput = container.querySelector('#json-file-input');
+  const dropzone = container.querySelector('#json-dropzone');
+  const importLabelBtn = container.querySelector('#import-json-btn');
+  const diagLogEl = container.querySelector('#import-diag-log');
+  const diagClearBtn = container.querySelector('#diag-clear-btn');
+  const manageHost = container.querySelector('#manage-section-host');
+
+  function formatErrorDetail(err) {
+    if (!err) return 'Error: 不明なエラーが発生しました';
+    const name = err.name || 'Error';
+    const message = err.message || String(err);
+    return `${name}: ${message}`;
+  }
+
+  function nowTimeLabel() {
+    const d = new Date();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function appendDiagLog(message, level = 'info') {
+    if (!diagLogEl) return;
+    const emptyEl = diagLogEl.querySelector('.diag-log-empty');
+    if (emptyEl) emptyEl.remove();
+
+    const row = document.createElement('div');
+    row.className = `diag-log-item is-${level}`;
+    row.textContent = `[${nowTimeLabel()}] ${message}`;
+    diagLogEl.appendChild(row);
+    diagLogEl.scrollTop = diagLogEl.scrollHeight;
+  }
+
+  function clearDiagLog() {
+    if (!diagLogEl) return;
+    diagLogEl.innerHTML =
+      '<div class="diag-log-empty">ファイルを選択すると、各工程の進行状況とエラー詳細がここに表示されます。</div>';
+  }
+
+  if (initialLoadError) {
+    appendDiagLog(
+      `[初期化エラー] IndexedDB 読み込み失敗 — ${formatErrorDetail(initialLoadError)}`,
+      'error'
+    );
+  }
+
+  function bindDeleteButtons() {
+    manageHost.querySelectorAll('[data-delete-work]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const workId = btn.getAttribute('data-delete-work');
+        const title = btn.getAttribute('data-delete-title');
+        const confirmed = await ctx.confirmAction(
+          `「${title}」と閲覧履歴をこの端末から削除しますか？この操作は取り消せません。`
+        );
+        if (!confirmed) return;
+
+        try {
+          await deleteWork(workId);
+          ctx.showToast(`「${title}」を削除しました`);
+          appendDiagLog(`作品削除完了: 「${title}」`, 'info');
+          await refreshManageList();
+        } catch (err) {
+          appendDiagLog(`削除エラー — ${formatErrorDetail(err)}`, 'error');
+          ctx.showToast(`削除に失敗しました: ${formatErrorDetail(err)}`, 'error');
+        }
+      });
+    });
+  }
+
+  async function refreshManageList() {
+    try {
+      const latestItems = await getAllWorksWithProgress();
+      manageHost.innerHTML = buildManageListHtml(latestItems);
+      bindDeleteButtons();
+    } catch (err) {
+      appendDiagLog(`作品一覧の更新失敗 — ${formatErrorDetail(err)}`, 'error');
+    }
+  }
+
+  bindDeleteButtons();
+
+  diagClearBtn.addEventListener('click', clearDiagLog);
 
   container
     .querySelector('#back-to-library-btn')
@@ -620,51 +727,71 @@ export async function renderImportView(container, ctx) {
     .querySelector('#open-settings-btn')
     .addEventListener('click', () => ctx.openSettingsModal());
 
-  const fileInput = container.querySelector('#json-file-input');
-  const dropzone = container.querySelector('#json-dropzone');
-  const importBtn = container.querySelector('#import-json-btn');
-
-  async function handleFiles(fileList) {
-    const files = Array.from(fileList || []);
-    if (files.length === 0) return;
+  async function handleFiles(files) {
+    if (!Array.isArray(files) || files.length === 0) {
+      appendDiagLog('選択されたファイルがありません（0件）。', 'info');
+      return;
+    }
 
     const successMessages = [];
     for (const file of files) {
+      let currentStep = '1. ファイル選択検知';
       try {
+        const sizeKb = (Number(file.size || 0) / 1024).toFixed(1);
+        const mimeType = file.type ? file.type : '(空)';
+        appendDiagLog(
+          `1/4 ファイル選択検知: ${file.name || '(名称なし)'}（${sizeKb} KB / type: ${mimeType}）`,
+          'info'
+        );
+
+        currentStep = '2. テキスト読み込み';
         const text = await readJsonFile(file);
+        appendDiagLog(
+          `2/4 テキスト読み込み完了: ${text.length.toLocaleString('en-US')} 文字`,
+          'info'
+        );
+
+        currentStep = '3. JSON解析＆スキーマ検証';
         const parsed = parseAndValidateWorkJson(text);
+        appendDiagLog(
+          `3/4 JSON解析＆スキーマ検証完了: workId="${parsed.workId}" / ${parsed.chapters.length} 話`,
+          'info'
+        );
+
+        currentStep = '4. IndexedDB保存';
         const result = await importWork(parsed);
         if (result.mode === 'merged') {
-          successMessages.push(
-            `「${result.work.title}」を更新（追加 ${result.addedCount} 話 / 更新 ${result.updatedCount} 話）`
-          );
+          const msg = `「${result.work.title}」を更新（追加 ${result.addedCount} 話 / 更新 ${result.updatedCount} 話・全 ${result.totalChapters} 話）`;
+          appendDiagLog(`4/4 IndexedDB保存完了: ${msg}`, 'ok');
+          successMessages.push(msg);
         } else {
-          successMessages.push(
-            `「${result.work.title}」を登録（全 ${result.totalChapters} 話）`
-          );
+          const msg = `「${result.work.title}」を登録（全 ${result.totalChapters} 話）`;
+          appendDiagLog(`4/4 IndexedDB保存完了: ${msg}`, 'ok');
+          successMessages.push(msg);
         }
       } catch (err) {
-        ctx.showToast(`${file.name}: ${err.message || '読み込みに失敗しました'}`, 'error');
+        const detail = formatErrorDetail(err);
+        appendDiagLog(`失敗 [${currentStep}]: ${detail}`, 'error');
+        ctx.showToast(`${file.name || 'ファイル'}: ${detail}`, 'error');
       }
     }
 
     if (successMessages.length > 0) {
       ctx.showToast(successMessages.join(' / '), 'success');
-      ctx.navigate('#import');
+      await refreshManageList();
     }
   }
 
-  importBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    fileInput.click();
-  });
-
-  dropzone.addEventListener('click', () => fileInput.click());
-  dropzone.addEventListener('keydown', (e) => {
+  importLabelBtn.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       fileInput.click();
     }
+  });
+
+  dropzone.addEventListener('click', (e) => {
+    if (e.target.closest('#import-json-btn')) return;
+    fileInput.click();
   });
 
   dropzone.addEventListener('dragover', (e) => {
@@ -674,33 +801,31 @@ export async function renderImportView(container, ctx) {
   dropzone.addEventListener('dragleave', () => {
     dropzone.classList.remove('is-dragover');
   });
-  dropzone.addEventListener('drop', (e) => {
+  dropzone.addEventListener('drop', async (e) => {
     e.preventDefault();
     dropzone.classList.remove('is-dragover');
-    if (e.dataTransfer && e.dataTransfer.files) {
-      handleFiles(e.dataTransfer.files);
+    try {
+      const droppedFiles = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      await handleFiles(droppedFiles);
+    } catch (err) {
+      const detail = formatErrorDetail(err);
+      appendDiagLog(`未捕捉エラー [ドロップ処理]: ${detail}`, 'error');
+      ctx.showToast(detail, 'error');
     }
   });
 
   fileInput.addEventListener('change', async (event) => {
-    const files = event.target.files;
-    fileInput.value = '';
-    await handleFiles(files);
-  });
-
-  container.querySelectorAll('[data-delete-work]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const workId = btn.getAttribute('data-delete-work');
-      const title = btn.getAttribute('data-delete-title');
-      const confirmed = await ctx.confirmAction(
-        `「${title}」と閲覧履歴をこの端末から削除しますか？この操作は取り消せません。`
-      );
-      if (!confirmed) return;
-
-      await deleteWork(workId);
-      ctx.showToast(`「${title}」を削除しました`);
-      ctx.navigate('#import');
-    });
+    try {
+      // Snapshot FileList into an array BEFORE resetting input.value
+      const selectedFiles = Array.from(event.target.files || []);
+      await handleFiles(selectedFiles);
+    } catch (err) {
+      const detail = formatErrorDetail(err);
+      appendDiagLog(`未捕捉エラー [選択処理]: ${detail}`, 'error');
+      ctx.showToast(detail, 'error');
+    } finally {
+      fileInput.value = '';
+    }
   });
 
   return () => {};
