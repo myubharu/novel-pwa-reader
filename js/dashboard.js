@@ -157,3 +157,104 @@ export function formatCompactWords(words) {
   }
   return n.toLocaleString('en-US');
 }
+
+export function computeSessionMetrics(
+  sessions,
+  { workId = 'all', range = '7d', todayDate = new Date() } = {}
+) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const todayKey = getLocalDateKey(todayDate);
+  const start7dKey = getLocalDateKey(shiftLocalDate(todayDate, -6));
+
+  const workFiltered =
+    workId && workId !== 'all'
+      ? list.filter((s) => s && s.workId === workId)
+      : list;
+
+  const rangeFiltered =
+    range === 'all'
+      ? workFiltered
+      : workFiltered.filter(
+          (s) => s && typeof s.date === 'string' && s.date >= start7dKey && s.date <= todayKey
+        );
+
+  let silentWords = 0;
+  let silentSeconds = 0;
+  let ttsWords = 0;
+  let ttsSeconds = 0;
+  let totalPeeks = 0;
+
+  for (const s of rangeFiltered) {
+    totalPeeks += Math.max(0, Math.round(Number(s.jaPeekCount) || 0));
+    if (s.wpmValid && s.readingSeconds > 0 && s.words > 0) {
+      if (s.mode === 'tts') {
+        ttsWords += s.words;
+        ttsSeconds += s.readingSeconds;
+      } else {
+        silentWords += s.words;
+        silentSeconds += s.readingSeconds;
+      }
+    }
+  }
+
+  const silentWpm =
+    silentWords > 0 && silentSeconds > 0
+      ? Math.round(silentWords / (silentSeconds / 60))
+      : null;
+
+  const ttsWpm =
+    ttsWords > 0 && ttsSeconds > 0
+      ? Math.round(ttsWords / (ttsSeconds / 60))
+      : null;
+
+  const avgJaPeeksPerChapter =
+    rangeFiltered.length > 0
+      ? Number((totalPeeks / rangeFiltered.length).toFixed(1))
+      : null;
+
+  return {
+    workId,
+    range,
+    sessionCount: rangeFiltered.length,
+    allTimeSessionCount: workFiltered.length,
+    silentWpm,
+    ttsWpm,
+    avgJaPeeksPerChapter,
+  };
+}
+
+export function computeWorkModeWpmMap(sessions) {
+  const accum = new Map();
+  for (const s of sessions || []) {
+    if (!s || !s.workId || !s.wpmValid || s.readingSeconds <= 0 || s.words <= 0) {
+      continue;
+    }
+    let entry = accum.get(s.workId);
+    if (!entry) {
+      entry = { silentWords: 0, silentSeconds: 0, ttsWords: 0, ttsSeconds: 0 };
+      accum.set(s.workId, entry);
+    }
+    if (s.mode === 'tts') {
+      entry.ttsWords += s.words;
+      entry.ttsSeconds += s.readingSeconds;
+    } else {
+      entry.silentWords += s.words;
+      entry.silentSeconds += s.readingSeconds;
+    }
+  }
+
+  const result = new Map();
+  for (const [workId, entry] of accum.entries()) {
+    result.set(workId, {
+      silentWpm:
+        entry.silentWords > 0 && entry.silentSeconds > 0
+          ? Math.round(entry.silentWords / (entry.silentSeconds / 60))
+          : null,
+      ttsWpm:
+        entry.ttsWords > 0 && entry.ttsSeconds > 0
+          ? Math.round(entry.ttsWords / (entry.ttsSeconds / 60))
+          : null,
+    });
+  }
+  return result;
+}

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'novel-pwa-reader-v4';
+const CACHE_VERSION = 'novel-pwa-reader-v5';
 
 const APP_SHELL_ASSETS = [
   './',

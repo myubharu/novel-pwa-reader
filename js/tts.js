@@ -73,6 +73,9 @@ export class TtsController {
     this.status = 'idle'; // 'idle' | 'playing' | 'paused'
     this._sessionId = 0;
     this._selectedVoice = null;
+    this._playedAccumulatedMs = 0;
+    this._playTimerStartedAt = null;
+    this._isBackgrounded = false;
     this._onVoicesChanged = () => {
       this._pickEnglishVoice();
     };
@@ -132,6 +135,42 @@ export class TtsController {
     }
   }
 
+  _startPlayTimer() {
+    if (this._playTimerStartedAt === null && !this._isBackgrounded) {
+      this._playTimerStartedAt = Date.now();
+    }
+  }
+
+  _pausePlayTimer() {
+    if (this._playTimerStartedAt !== null) {
+      this._playedAccumulatedMs += Math.max(0, Date.now() - this._playTimerStartedAt);
+      this._playTimerStartedAt = null;
+    }
+  }
+
+  setBackgrounded(isHidden) {
+    this._isBackgrounded = Boolean(isHidden);
+    if (this._isBackgrounded) {
+      this._pausePlayTimer();
+    } else if (this.status === 'playing') {
+      this._startPlayTimer();
+    }
+  }
+
+  getPlayedSeconds() {
+    const activeMs =
+      this._playTimerStartedAt !== null
+        ? Math.max(0, Date.now() - this._playTimerStartedAt)
+        : 0;
+    return Math.round((this._playedAccumulatedMs + activeMs) / 1000);
+  }
+
+  resetPlayedTime() {
+    this._playedAccumulatedMs = 0;
+    this._playTimerStartedAt =
+      this.status === 'playing' && !this._isBackgrounded ? Date.now() : null;
+  }
+
   play(fromIndex = null) {
     if (!this.supported || this.paragraphs.length === 0) return;
     if (fromIndex !== null) {
@@ -142,12 +181,14 @@ export class TtsController {
       this.currentIndex = 0;
     }
     this.status = 'playing';
+    this._startPlayTimer();
     this._speakCurrent();
   }
 
   pause() {
     if (!this.supported) return;
     this._sessionId += 1;
+    this._pausePlayTimer();
     window.speechSynthesis.cancel();
     if (this.status === 'playing') {
       this.status = 'paused';
@@ -157,6 +198,7 @@ export class TtsController {
 
   stop({ silent = false } = {}) {
     this._sessionId += 1;
+    this._pausePlayTimer();
     if (this.supported) {
       window.speechSynthesis.cancel();
     }
@@ -207,6 +249,7 @@ export class TtsController {
     }
 
     if (this.currentIndex >= this.paragraphs.length) {
+      this._pausePlayTimer();
       this.status = 'idle';
       this.currentIndex = 0;
       this._emit();
@@ -235,6 +278,7 @@ export class TtsController {
         this.currentIndex += 1;
         this._speakCurrent();
       } else {
+        this._pausePlayTimer();
         this.status = 'idle';
         this.currentIndex = 0;
         this._emit();
@@ -246,6 +290,7 @@ export class TtsController {
       if (event && (event.error === 'canceled' || event.error === 'interrupted')) {
         return;
       }
+      this._pausePlayTimer();
       this.status = 'idle';
       this._emit();
     };

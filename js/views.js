@@ -10,6 +10,10 @@ import {
   getAllDailyLogs,
   recordChapterReadLog,
   revertChapterReadLog,
+  addReadingSession,
+  removeLatestReadingSessionForToday,
+  getAllReadingSessions,
+  getReadingSessionsByWork,
 } from './db.js';
 import { readJsonFile, parseAndValidateWorkJson } from './importer.js';
 import { TtsController } from './tts.js';
@@ -24,6 +28,8 @@ import {
   getLocalDateKey,
   computeDashboardStats,
   formatCompactWords,
+  computeSessionMetrics,
+  computeWorkModeWpmMap,
 } from './dashboard.js';
 
 function escapeHtml(str) {
@@ -63,12 +69,98 @@ const ICONS = {
   book: `<svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>`,
   flame: `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M13.5 2.3c.4 2.5-1.1 4.2-2.2 5.4-1.3 1.4-2.5 2.7-2.5 4.8 0 1.4.8 2.6 2 3.2-.4-.8-.3-1.9.4-2.8.4-.5.9-.9 1.3-1.4.2 1.2 1.1 2 1.8 2.8.8.9 1.2 1.8 1.2 2.9 0 1.3-.6 2.4-1.6 3.1 2.9-.7 5.1-3.3 5.1-6.5 0-3.1-1.9-5.5-3.4-7.4-.9-1.2-1.8-2.4-2.1-4.1zM12 21.5c-3.9 0-7-3-7-6.9 0-2.8 1.5-5.1 3.2-7 .4-.5 1.1-.1 1 .5-.3 1.5.2 2.7 1.1 3.6-.1-2.2 1.1-3.8 2.4-5.2 1.1-1.2 2-2.3 1.8-4.1 0-.4.4-.6.8-.4 2.4 1.6 4.7 4.7 4.7 9.6 0 5.5-3.6 9.9-8 9.9z"/></svg>`,
   trophy: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  plus: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
 };
+
+function buildModeWpmBadgesHtml(wpmStats) {
+  if (!wpmStats) return '';
+  const parts = [];
+  if (wpmStats.silentWpm !== null) {
+    parts.push(`<span class="wpm-pill">黙読 ${formatWordCount(wpmStats.silentWpm)} WPM</span>`);
+  }
+  if (wpmStats.ttsWpm !== null) {
+    parts.push(`<span class="wpm-pill is-tts">TTS ${formatWordCount(wpmStats.ttsWpm)} WPM</span>`);
+  }
+  if (parts.length === 0) return '';
+  return `<div class="wpm-pill-row">${parts.join('')}</div>`;
+}
 
 /* =========================================================
  * 1. Library View (Dashboard + Work List)
  * ========================================================= */
-function buildDashboardHtml(dailyLogs, dailyGoalWords) {
+function buildMetricsBlockHtml(readingSessions, works, filterWorkId, filterRange) {
+  const metrics = computeSessionMetrics(readingSessions, {
+    workId: filterWorkId,
+    range: filterRange,
+  });
+
+  const workOptionsHtml = [
+    `<option value="all" ${filterWorkId === 'all' ? 'selected' : ''}>全作品</option>`,
+    ...works.map(
+      (w) =>
+        `<option value="${escapeHtml(w.workId)}" ${filterWorkId === w.workId ? 'selected' : ''}>${escapeHtml(w.title)}</option>`
+    ),
+  ].join('');
+
+  const fallbackHintHtml =
+    filterRange === '7d' && metrics.sessionCount === 0 && metrics.allTimeSessionCount > 0
+      ? `
+        <button type="button" class="metrics-fallback-link" id="switch-to-all-range-btn">
+          直近7日間の記録はありません（全期間に ${metrics.allTimeSessionCount} 話の記録あり → 表示）
+        </button>
+      `
+      : '';
+
+  return `
+    <div class="metrics-panel" id="dashboard-metrics-panel">
+      <div class="metrics-toolbar">
+        <select id="dashboard-work-filter" class="metrics-work-select" aria-label="指標の対象作品">
+          ${workOptionsHtml}
+        </select>
+        <div class="metrics-range-tabs" role="tablist" aria-label="集計期間">
+          <button
+            type="button"
+            class="range-tab-btn ${filterRange === '7d' ? 'is-active' : ''}"
+            data-metrics-range="7d"
+            role="tab"
+            aria-selected="${filterRange === '7d' ? 'true' : 'false'}"
+          >直近7日</button>
+          <button
+            type="button"
+            class="range-tab-btn ${filterRange === 'all' ? 'is-active' : ''}"
+            data-metrics-range="all"
+            role="tab"
+            aria-selected="${filterRange === 'all' ? 'true' : 'false'}"
+          >全期間</button>
+        </div>
+      </div>
+
+      <div class="dashboard-metrics-grid-3">
+        <div class="metric-mini-card">
+          <span class="metric-mini-label">黙読 WPM</span>
+          <strong class="metric-mini-value">
+            ${metrics.silentWpm !== null ? `${formatWordCount(metrics.silentWpm)} <span class="metric-mini-unit">WPM</span>` : `-- <span class="metric-mini-unit">WPM</span>`}
+          </strong>
+        </div>
+        <div class="metric-mini-card">
+          <span class="metric-mini-label">TTS WPM</span>
+          <strong class="metric-mini-value">
+            ${metrics.ttsWpm !== null ? `${formatWordCount(metrics.ttsWpm)} <span class="metric-mini-unit">WPM</span>` : `-- <span class="metric-mini-unit">WPM</span>`}
+          </strong>
+        </div>
+        <div class="metric-mini-card">
+          <span class="metric-mini-label">訳チラ見</span>
+          <strong class="metric-mini-value">
+            ${metrics.avgJaPeeksPerChapter !== null ? `${metrics.avgJaPeeksPerChapter} <span class="metric-mini-unit">回/話</span>` : `-- <span class="metric-mini-unit">回/話</span>`}
+          </strong>
+        </div>
+      </div>
+      ${fallbackHintHtml}
+    </div>
+  `;
+}
+
+function buildDashboardHtml(dailyLogs, dailyGoalWords, readingSessions, works, filterWorkId, filterRange) {
   const stats = computeDashboardStats(dailyLogs, dailyGoalWords);
   const goalLineBottom = Math.min(96, Math.max(4, (stats.dailyGoalWords / stats.chartMax) * 100));
   const goalPercentLabel = `${Math.round(stats.goalPercent)}%`;
@@ -149,22 +241,9 @@ function buildDashboardHtml(dailyLogs, dailyGoalWords) {
           </div>
         </div>
 
-        <!-- 7-Day Metrics (2-Column Mini Cards) -->
-        <div class="dashboard-metrics-grid">
-          <div class="metric-mini-card">
-            <span class="metric-mini-label">平均読書スピード</span>
-            <strong class="metric-mini-value">
-              ${stats.avgWpm !== null ? `${formatWordCount(stats.avgWpm)} <span class="metric-mini-unit">WPM</span>` : `-- <span class="metric-mini-unit">WPM</span>`}
-            </strong>
-            <span class="metric-mini-sub">直近7日間</span>
-          </div>
-          <div class="metric-mini-card">
-            <span class="metric-mini-label">日本語訳チラ見</span>
-            <strong class="metric-mini-value">
-              ${stats.avgJaPeeksPerChapter !== null ? `<span class="metric-mini-prefix">平均</span> ${stats.avgJaPeeksPerChapter} <span class="metric-mini-unit">回 / 話</span>` : `-- <span class="metric-mini-unit">回 / 話</span>`}
-            </strong>
-            <span class="metric-mini-sub">直近7日間</span>
-          </div>
+        <!-- Work-filtered Mode WPM & Peek Metrics -->
+        <div id="metrics-panel-host">
+          ${buildMetricsBlockHtml(readingSessions, works, filterWorkId, filterRange)}
         </div>
       </section>
     `,
@@ -172,9 +251,10 @@ function buildDashboardHtml(dailyLogs, dailyGoalWords) {
 }
 
 export async function renderLibraryView(container, ctx) {
-  const [items, dailyLogs] = await Promise.all([
+  const [items, dailyLogs, readingSessions] = await Promise.all([
     getAllWorksWithProgress(),
     getAllDailyLogs(),
+    getAllReadingSessions(),
   ]);
 
   const itemsWithWords = items.map(({ work, progress }) => ({
@@ -182,6 +262,11 @@ export async function renderLibraryView(container, ctx) {
     progress,
     wordStats: countWorkWords(work, progress.readChapterIds),
   }));
+  const worksOnly = itemsWithWords.map((i) => i.work);
+  const workWpmMap = computeWorkModeWpmMap(readingSessions);
+
+  let selectedWorkFilter = 'all';
+  let selectedRange = '7d';
 
   const cumulativeReadWords = itemsWithWords.reduce(
     (sum, item) => sum + item.wordStats.readWords,
@@ -226,7 +311,14 @@ export async function renderLibraryView(container, ctx) {
     </section>
   `;
 
-  let dashboardData = buildDashboardHtml(dailyLogs, ctx.getSettings().dailyGoalWords);
+  let dashboardData = buildDashboardHtml(
+    dailyLogs,
+    ctx.getSettings().dailyGoalWords,
+    readingSessions,
+    worksOnly,
+    selectedWorkFilter,
+    selectedRange
+  );
 
   const worksHtml =
     itemsWithWords.length === 0
@@ -235,12 +327,16 @@ export async function renderLibraryView(container, ctx) {
           <div class="empty-icon">${ICONS.book}</div>
           <h2 class="empty-title">作品がまだ登録されていません</h2>
           <p class="empty-desc">
-            上の「JSONファイルを読み込む」ボタンから、作品データ（.json）をインポートしてください。<br>
-            データはこの端末のブラウザ内に保存され、オフラインでも閲覧できます。
+            作品データ（.json）をインポートすると、この端末内に保存されオフラインでも閲覧できます。
           </p>
+          <button type="button" class="btn btn-primary empty-import-btn" id="empty-import-btn">
+            ${ICONS.upload}
+            <span>作品を読み込む</span>
+          </button>
         </div>
       `
       : `
+        <h2 class="section-heading">作品一覧</h2>
         <div class="work-list">
           ${itemsWithWords
             .map(({ work, progress, wordStats }) => {
@@ -250,6 +346,7 @@ export async function renderLibraryView(container, ctx) {
                 chapterIdSet.has(id)
               ).length;
               const percent = total > 0 ? Math.round((readCount / total) * 100) : 0;
+              const modeWpmHtml = buildModeWpmBadgesHtml(workWpmMap.get(work.workId));
 
               return `
                 <article class="work-card">
@@ -271,18 +368,10 @@ export async function renderLibraryView(container, ctx) {
                       <span class="work-word-meta">${formatWordCount(wordStats.readWords)} / ${formatWordCount(wordStats.totalWords)} words</span>
                       <span>最終閲覧: ${escapeHtml(formatDateTime(progress.lastOpenedAt))}</span>
                     </div>
+                    ${modeWpmHtml}
                     <div class="progress-track" aria-hidden="true">
                       <div class="progress-fill" style="width: ${percent}%"></div>
                     </div>
-                  </button>
-                  <button
-                    type="button"
-                    class="work-delete-btn"
-                    data-delete-work="${escapeHtml(work.workId)}"
-                    data-delete-title="${escapeHtml(work.title)}"
-                    aria-label="${escapeHtml(work.title)} を削除"
-                  >
-                    ${ICONS.trash}
                   </button>
                 </article>
               `;
@@ -295,20 +384,15 @@ export async function renderLibraryView(container, ctx) {
     <header class="top-header">
       <h1 class="header-title">英語多読リーダー</h1>
       <div class="header-actions">
+        <button type="button" class="header-manage-btn" id="open-import-btn" aria-label="作品管理・インポート">
+          ${ICONS.plus}
+          <span>作品管理</span>
+        </button>
         <button type="button" class="icon-btn" id="open-settings-btn" aria-label="表示設定">Aa</button>
       </div>
     </header>
 
     <main class="page-content">
-      <section class="import-bar">
-        <input type="file" id="json-file-input" accept=".json,application/json" multiple hidden>
-        <button type="button" class="btn btn-primary btn-block" id="import-json-btn">
-          ${ICONS.upload}
-          <span>JSONファイルを読み込む</span>
-        </button>
-        <p class="import-hint">同じ workId のJSONを再読み込みすると、しおり・既読履歴を保持したままチャプターを更新します。</p>
-      </section>
-
       ${wordSummaryHtml}
 
       <div id="dashboard-host">${dashboardData.html}</div>
@@ -335,7 +419,47 @@ export async function renderLibraryView(container, ctx) {
     });
   }
 
+  function rerenderMetricsPanel() {
+    const host = container.querySelector('#metrics-panel-host');
+    if (!host) return;
+    host.innerHTML = buildMetricsBlockHtml(
+      readingSessions,
+      worksOnly,
+      selectedWorkFilter,
+      selectedRange
+    );
+    bindMetricsInteractions();
+  }
+
+  function bindMetricsInteractions() {
+    const selectEl = container.querySelector('#dashboard-work-filter');
+    if (selectEl) {
+      selectEl.addEventListener('change', () => {
+        selectedWorkFilter = selectEl.value || 'all';
+        rerenderMetricsPanel();
+      });
+    }
+
+    container.querySelectorAll('[data-metrics-range]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextRange = btn.getAttribute('data-metrics-range');
+        if (nextRange === selectedRange) return;
+        selectedRange = nextRange;
+        rerenderMetricsPanel();
+      });
+    });
+
+    const fallbackBtn = container.querySelector('#switch-to-all-range-btn');
+    if (fallbackBtn) {
+      fallbackBtn.addEventListener('click', () => {
+        selectedRange = 'all';
+        rerenderMetricsPanel();
+      });
+    }
+  }
+
   bindChartInteractions(dashboardData.stats);
+  bindMetricsInteractions();
 
   let lastGoalWords = ctx.getSettings().dailyGoalWords;
   const unsubscribeSettings = ctx.onSettingsChange((nextSettings) => {
@@ -343,26 +467,168 @@ export async function renderLibraryView(container, ctx) {
     lastGoalWords = nextSettings.dailyGoalWords;
     const host = container.querySelector('#dashboard-host');
     if (!host) return;
-    dashboardData = buildDashboardHtml(dailyLogs, nextSettings.dailyGoalWords);
+    dashboardData = buildDashboardHtml(
+      dailyLogs,
+      nextSettings.dailyGoalWords,
+      readingSessions,
+      worksOnly,
+      selectedWorkFilter,
+      selectedRange
+    );
     host.innerHTML = dashboardData.html;
     bindChartInteractions(dashboardData.stats);
+    bindMetricsInteractions();
   });
+
+  container
+    .querySelector('#open-import-btn')
+    .addEventListener('click', () => ctx.navigate('#import'));
+
+  container
+    .querySelector('#open-settings-btn')
+    .addEventListener('click', () => ctx.openSettingsModal());
+
+  const emptyImportBtn = container.querySelector('#empty-import-btn');
+  if (emptyImportBtn) {
+    emptyImportBtn.addEventListener('click', () => ctx.navigate('#import'));
+  }
+
+  container.querySelectorAll('[data-open-work]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const workId = btn.getAttribute('data-open-work');
+      ctx.navigate(`#work/${encodeURIComponent(workId)}`);
+    });
+  });
+
+  return () => {
+    unsubscribeSettings();
+  };
+}
+
+/* =========================================================
+ * 1.5 Import & Work Management View (#import)
+ * ========================================================= */
+export async function renderImportView(container, ctx) {
+  const items = await getAllWorksWithProgress();
+  const itemsWithWords = items.map(({ work, progress }) => ({
+    work,
+    progress,
+    wordStats: countWorkWords(work, progress.readChapterIds),
+  }));
+
+  const manageListHtml =
+    itemsWithWords.length === 0
+      ? `<p class="manage-empty-note">登録済みの作品はまだありません。</p>`
+      : `
+        <div class="manage-work-list">
+          ${itemsWithWords
+            .map(({ work, wordStats }) => {
+              return `
+                <div class="manage-work-row">
+                  <div class="manage-work-info">
+                    <div class="manage-work-title-row">
+                      <span class="manage-work-title">${escapeHtml(work.title)}</span>
+                      ${
+                        work.level
+                          ? `<span class="level-badge">${escapeHtml(work.level)}</span>`
+                          : ''
+                      }
+                    </div>
+                    <span class="manage-work-meta">
+                      全 ${work.chapters.length} 話・${formatWordCount(wordStats.totalWords)} words
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    class="manage-delete-btn"
+                    data-delete-work="${escapeHtml(work.workId)}"
+                    data-delete-title="${escapeHtml(work.title)}"
+                    aria-label="${escapeHtml(work.title)} を削除"
+                  >
+                    ${ICONS.trash}
+                    <span>削除</span>
+                  </button>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+
+  container.innerHTML = `
+    <header class="top-header">
+      <button type="button" class="icon-btn" id="back-to-library-btn" aria-label="ライブラリへ戻る">
+        ${ICONS.back}
+      </button>
+      <h1 class="header-title">作品管理・インポート</h1>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="open-settings-btn" aria-label="表示設定">Aa</button>
+      </div>
+    </header>
+
+    <main class="page-content">
+      <section class="import-card">
+        <h2 class="import-card-title">JSONファイルの読み込み</h2>
+        <input type="file" id="json-file-input" accept=".json,application/json" multiple hidden>
+        <div class="dropzone" id="json-dropzone" role="button" tabindex="0" aria-label="JSONファイルをドロップまたは選択">
+          <div class="dropzone-icon">${ICONS.upload}</div>
+          <p class="dropzone-text">ここに JSON ファイルをドラッグ＆ドロップ<br>または下のボタンから選択</p>
+          <button type="button" class="btn btn-primary" id="import-json-btn">
+            ${ICONS.upload}
+            <span>JSONファイルを選択する</span>
+          </button>
+        </div>
+        <p class="import-hint">
+          同じ <code>workId</code> の JSON を再読み込みすると、既存のしおり・既読履歴・学習記録を保持したままチャプターを更新・追加します。
+        </p>
+
+        <details class="schema-guide">
+          <summary class="schema-guide-summary">対応 JSON フォーマットの例を見る</summary>
+          <pre class="schema-code"><code>{
+  "workId": "my-story-01",
+  "title": "Sample Story",
+  "level": "CEFR B1",
+  "updatedAt": "2026-12-28T00:00:00Z",
+  "chapters": [
+    {
+      "chapterId": "ch01",
+      "title": "Chapter 1",
+      "paragraphs": [
+        { "en": "English text...", "ja": "日本語訳..." }
+      ],
+      "vocab": [
+        { "word": "fluency", "meaning": "流暢さ" }
+      ]
+    }
+  ]
+}</code></pre>
+        </details>
+      </section>
+
+      <section class="manage-section" aria-label="登録済み作品の管理">
+        <h2 class="section-heading">登録済み作品の管理（${itemsWithWords.length} 作品）</h2>
+        ${manageListHtml}
+      </section>
+    </main>
+  `;
+
+  container
+    .querySelector('#back-to-library-btn')
+    .addEventListener('click', () => ctx.navigate('#library'));
 
   container
     .querySelector('#open-settings-btn')
     .addEventListener('click', () => ctx.openSettingsModal());
 
   const fileInput = container.querySelector('#json-file-input');
-  container
-    .querySelector('#import-json-btn')
-    .addEventListener('click', () => fileInput.click());
+  const dropzone = container.querySelector('#json-dropzone');
+  const importBtn = container.querySelector('#import-json-btn');
 
-  fileInput.addEventListener('change', async (event) => {
-    const files = Array.from(event.target.files || []);
-    fileInput.value = '';
+  async function handleFiles(fileList) {
+    const files = Array.from(fileList || []);
     if (files.length === 0) return;
 
-    let successMessages = [];
+    const successMessages = [];
     for (const file of files) {
       try {
         const text = await readJsonFile(file);
@@ -384,15 +650,42 @@ export async function renderLibraryView(container, ctx) {
 
     if (successMessages.length > 0) {
       ctx.showToast(successMessages.join(' / '), 'success');
-      ctx.navigate('#library');
+      ctx.navigate('#import');
+    }
+  }
+
+  importBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    fileInput.click();
+  });
+
+  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInput.click();
     }
   });
 
-  container.querySelectorAll('[data-open-work]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const workId = btn.getAttribute('data-open-work');
-      ctx.navigate(`#work/${encodeURIComponent(workId)}`);
-    });
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropzone.classList.add('is-dragover');
+  });
+  dropzone.addEventListener('dragleave', () => {
+    dropzone.classList.remove('is-dragover');
+  });
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('is-dragover');
+    if (e.dataTransfer && e.dataTransfer.files) {
+      handleFiles(e.dataTransfer.files);
+    }
+  });
+
+  fileInput.addEventListener('change', async (event) => {
+    const files = event.target.files;
+    fileInput.value = '';
+    await handleFiles(files);
   });
 
   container.querySelectorAll('[data-delete-work]').forEach((btn) => {
@@ -406,20 +699,22 @@ export async function renderLibraryView(container, ctx) {
 
       await deleteWork(workId);
       ctx.showToast(`「${title}」を削除しました`);
-      ctx.navigate('#library');
+      ctx.navigate('#import');
     });
   });
 
-  return () => {
-    unsubscribeSettings();
-  };
+  return () => {};
 }
 
 /* =========================================================
  * 2. Episode List View
  * ========================================================= */
 export async function renderEpisodeListView(container, ctx, workId) {
-  const [work, progress] = await Promise.all([getWork(workId), getProgress(workId)]);
+  const [work, progress, workSessions] = await Promise.all([
+    getWork(workId),
+    getProgress(workId),
+    getReadingSessionsByWork(workId),
+  ]);
 
   if (!work) {
     ctx.showToast('指定された作品が見つかりませんでした。', 'error');
@@ -432,6 +727,7 @@ export async function renderEpisodeListView(container, ctx, workId) {
   const readCount = work.chapters.filter((ch) => readSet.has(ch.chapterId)).length;
   const percent = total > 0 ? Math.round((readCount / total) * 100) : 0;
   const workWords = countWorkWords(work, progress.readChapterIds);
+  const workWpmStats = computeWorkModeWpmMap(workSessions).get(work.workId) || null;
 
   const lastChapter = work.chapters.find((c) => c.chapterId === progress.lastChapterId);
   const quickTarget = lastChapter || work.chapters[0] || null;
@@ -503,6 +799,7 @@ export async function renderEpisodeListView(container, ctx, workId) {
             <span class="summary-words" id="work-word-stats">読了 ${formatWordCount(workWords.readWords)} / ${formatWordCount(workWords.totalWords)} words</span>
           </div>
         </div>
+        <div id="episode-wpm-host">${buildModeWpmBadgesHtml(workWpmStats)}</div>
         <div class="progress-track">
           <div class="progress-fill" id="work-progress-fill" style="width: ${percent}%"></div>
         </div>
@@ -583,6 +880,20 @@ export async function renderEpisodeListView(container, ctx, workId) {
           date: todayKey,
           words: toggledWords,
         });
+        const removed = await removeLatestReadingSessionForToday({
+          date: todayKey,
+          workId: work.workId,
+          chapterId,
+        });
+        if (removed) {
+          const freshSessions = await getReadingSessionsByWork(work.workId);
+          const wpmHost = container.querySelector('#episode-wpm-host');
+          if (wpmHost) {
+            wpmHost.innerHTML = buildModeWpmBadgesHtml(
+              computeWorkModeWpmMap(freshSessions).get(work.workId) || null
+            );
+          }
+        }
       }
 
       btn.setAttribute('aria-pressed', nextRead ? 'true' : 'false');
@@ -829,6 +1140,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     document.visibilityState === 'visible' ? Date.now() : null;
   let jaPeekCount = 0;
   let sessionLoggedRead = null;
+  let tts = null;
 
   function pauseReadingTimer() {
     if (timerStartedAt !== null) {
@@ -854,6 +1166,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     timerStartedAt =
       !isDisposed && document.visibilityState === 'visible' ? Date.now() : null;
     jaPeekCount = 0;
+    if (tts) tts.resetPlayedTime();
   }
 
   async function applyReadState(nextRead, { manual = false, silent = false } = {}) {
@@ -868,13 +1181,26 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     const todayKey = getLocalDateKey();
     if (nextRead) {
       const elapsedSeconds = getElapsedReadingSeconds();
+      const rawTtsSeconds = tts ? tts.getPlayedSeconds() : 0;
+      const recordedTtsSeconds = Math.min(elapsedSeconds, rawTtsSeconds);
       const recordedPeeks = jaPeekCount;
-      const logResult = await recordChapterReadLog({
-        date: todayKey,
-        words: chapterWordCount,
-        readingSeconds: elapsedSeconds,
-        jaPeekCount: recordedPeeks,
-      });
+      const [logResult] = await Promise.all([
+        recordChapterReadLog({
+          date: todayKey,
+          words: chapterWordCount,
+          readingSeconds: elapsedSeconds,
+          jaPeekCount: recordedPeeks,
+        }),
+        addReadingSession({
+          date: todayKey,
+          workId: work.workId,
+          chapterId: chapter.chapterId,
+          words: chapterWordCount,
+          readingSeconds: elapsedSeconds,
+          ttsSeconds: recordedTtsSeconds,
+          jaPeekCount: recordedPeeks,
+        }),
+      ]);
       sessionLoggedRead = {
         date: todayKey,
         words: chapterWordCount,
@@ -884,14 +1210,24 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
       };
       resetReadingMetrics();
     } else {
-      if (sessionLoggedRead && sessionLoggedRead.date === todayKey) {
-        await revertChapterReadLog(sessionLoggedRead);
-      } else {
-        await revertChapterReadLog({
+      const revertTasks = [
+        removeLatestReadingSessionForToday({
           date: todayKey,
-          words: chapterWordCount,
-        });
+          workId: work.workId,
+          chapterId: chapter.chapterId,
+        }),
+      ];
+      if (sessionLoggedRead && sessionLoggedRead.date === todayKey) {
+        revertTasks.push(revertChapterReadLog(sessionLoggedRead));
+      } else {
+        revertTasks.push(
+          revertChapterReadLog({
+            date: todayKey,
+            words: chapterWordCount,
+          })
+        );
       }
+      await Promise.all(revertTasks);
       sessionLoggedRead = null;
     }
 
@@ -1009,19 +1345,23 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
   function onVisibilityChange() {
     if (document.visibilityState === 'hidden') {
       pauseReadingTimer();
+      if (tts) tts.setBackgrounded(true);
       flushReadingPosition();
     } else if (document.visibilityState === 'visible') {
       resumeReadingTimer();
+      if (tts) tts.setBackgrounded(false);
     }
   }
 
   function onPageHide() {
     pauseReadingTimer();
+    if (tts) tts.setBackgrounded(true);
     flushReadingPosition();
   }
 
   function onPageShow() {
     resumeReadingTimer();
+    if (tts) tts.setBackgrounded(false);
   }
 
   // TTS Controller
@@ -1039,7 +1379,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
 
   let lastHighlightedIndex = -1;
 
-  const tts = new TtsController({
+  tts = new TtsController({
     rate: currentSettings.speechRate,
     voiceURI: currentSettings.voiceURI,
     onStateChange: (state) => {

@@ -6,6 +6,7 @@ import {
 } from './tts.js';
 import {
   renderLibraryView,
+  renderImportView,
   renderEpisodeListView,
   renderReaderView,
 } from './views.js';
@@ -305,6 +306,9 @@ function parseRoute(hash) {
     }
   });
 
+  if (parts[0] === 'import') {
+    return { name: 'import' };
+  }
   if (parts[0] === 'work' && parts[1]) {
     return { name: 'work', workId: parts[1] };
   }
@@ -354,7 +358,10 @@ async function renderCurrentRoute() {
   const route = parseRoute(window.location.hash);
 
   let cleanup = null;
-  if (route.name === 'work') {
+  if (route.name === 'import') {
+    cleanup = await renderImportView(appRoot, ctx);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  } else if (route.name === 'work') {
     cleanup = await renderEpisodeListView(appRoot, ctx, route.workId);
     window.scrollTo({ top: 0, behavior: 'auto' });
   } else if (route.name === 'reader') {

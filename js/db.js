@@ -1,12 +1,15 @@
 const DB_NAME = 'novel-pwa-reader-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_WORKS = 'works';
 const STORE_PROGRESS = 'progress';
 const STORE_DAILY_LOGS = 'dailyLogs';
+const STORE_READING_SESSIONS = 'readingSessions';
 
 const MIN_VALID_READING_SECONDS = 5;
 const MIN_VALID_WPM = 20;
 const MAX_VALID_WPM = 500;
+const MIN_TTS_MODE_SECONDS = 15;
+const MIN_TTS_MODE_RATIO = 0.2;
 
 const chapterCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -63,6 +66,14 @@ export function openDB() {
       }
       if (!db.objectStoreNames.contains(STORE_DAILY_LOGS)) {
         db.createObjectStore(STORE_DAILY_LOGS, { keyPath: 'date' });
+      }
+      if (!db.objectStoreNames.contains(STORE_READING_SESSIONS)) {
+        const sessionStore = db.createObjectStore(STORE_READING_SESSIONS, {
+          keyPath: 'id',
+          autoIncrement: true,
+        });
+        sessionStore.createIndex('date', 'date', { unique: false });
+        sessionStore.createIndex('workId', 'workId', { unique: false });
       }
     };
 
@@ -411,4 +422,156 @@ export async function revertChapterReadLog({
   store.put(log);
   await txDone(tx);
   return log;
+}
+
+export function determineReadingMode(readingSeconds, ttsSeconds) {
+  const safeReading = Math.max(0, Math.round(Number(readingSeconds) || 0));
+  const safeTts = Math.max(0, Math.round(Number(ttsSeconds) || 0));
+  if (
+    safeTts >= MIN_TTS_MODE_SECONDS &&
+    safeTts / Math.max(safeReading, 1) >= MIN_TTS_MODE_RATIO
+  ) {
+    return 'tts';
+  }
+  return 'silent';
+}
+
+function normalizeReadingSession(record) {
+  const words = Math.max(0, Math.round(Number(record.words) || 0));
+  const readingSeconds = Math.max(0, Math.round(Number(record.readingSeconds) || 0));
+  const ttsSeconds = Math.max(0, Math.round(Number(record.ttsSeconds) || 0));
+  const jaPeekCount = Math.max(0, Math.round(Number(record.jaPeekCount) || 0));
+  const mode = record.mode === 'tts' ? 'tts' : 'silent';
+  const wpmValid = Boolean(record.wpmValid);
+
+  return {
+    id: record.id,
+    date: String(record.date || ''),
+    workId: String(record.workId || ''),
+    chapterId: String(record.chapterId || ''),
+    words,
+    readingSeconds,
+    ttsSeconds,
+    mode,
+    jaPeekCount,
+    wpmValid,
+    completedAt: String(record.completedAt || ''),
+  };
+}
+
+export async function addReadingSession({
+  date,
+  workId,
+  chapterId,
+  words = 0,
+  readingSeconds = 0,
+  ttsSeconds = 0,
+  jaPeekCount = 0,
+}) {
+  const safeWords = Math.max(0, Math.round(Number(words) || 0));
+  const safeReading = Math.max(0, Math.round(Number(readingSeconds) || 0));
+  const safeTts = Math.min(
+    safeReading,
+    Math.max(0, Math.round(Number(ttsSeconds) || 0))
+  );
+  const safePeeks = Math.max(0, Math.round(Number(jaPeekCount) || 0));
+  const wpmCheck = evaluateReadingWpm(safeWords, safeReading);
+  const mode = determineReadingMode(safeReading, safeTts);
+
+  const sessionRecord = {
+    date,
+    workId,
+    chapterId,
+    words: safeWords,
+    readingSeconds: safeReading,
+    ttsSeconds: safeTts,
+    mode,
+    jaPeekCount: safePeeks,
+    wpmValid: wpmCheck.isValid,
+    completedAt: new Date().toISOString(),
+  };
+
+  const db = await openDB();
+  const tx = db.transaction([STORE_READING_SESSIONS], 'readwrite');
+  const store = tx.objectStore(STORE_READING_SESSIONS);
+  const id = await reqToPromise(store.add(sessionRecord));
+  await txDone(tx);
+
+  return normalizeReadingSession({ ...sessionRecord, id });
+}
+
+export async function removeLatestReadingSessionForToday({
+  date,
+  workId,
+  chapterId,
+}) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_READING_SESSIONS], 'readwrite');
+  const store = tx.objectStore(STORE_READING_SESSIONS);
+
+  let daySessions = [];
+  if (typeof store.index === 'function') {
+    try {
+      daySessions = await reqToPromise(store.index('date').getAll(date));
+    } catch {
+      const all = await reqToPromise(store.getAll());
+      daySessions = all.filter((s) => s && s.date === date);
+    }
+  } else {
+    const all = await reqToPromise(store.getAll());
+    daySessions = all.filter((s) => s && s.date === date);
+  }
+
+  const matches = daySessions
+    .filter((s) => s && s.workId === workId && s.chapterId === chapterId)
+    .sort((a, b) => {
+      const timeCmp = String(b.completedAt || '').localeCompare(
+        String(a.completedAt || '')
+      );
+      if (timeCmp !== 0) return timeCmp;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
+
+  if (matches.length === 0) {
+    await txDone(tx);
+    return null;
+  }
+
+  const target = matches[0];
+  store.delete(target.id);
+  await txDone(tx);
+  return normalizeReadingSession(target);
+}
+
+export async function getAllReadingSessions() {
+  const db = await openDB();
+  const tx = db.transaction([STORE_READING_SESSIONS], 'readonly');
+  const records = await reqToPromise(
+    tx.objectStore(STORE_READING_SESSIONS).getAll()
+  );
+  return records
+    .filter((r) => r && typeof r.date === 'string')
+    .map(normalizeReadingSession)
+    .sort((a, b) => a.completedAt.localeCompare(b.completedAt));
+}
+
+export async function getReadingSessionsByWork(workId) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_READING_SESSIONS], 'readonly');
+  const store = tx.objectStore(STORE_READING_SESSIONS);
+  let records = [];
+  if (typeof store.index === 'function') {
+    try {
+      records = await reqToPromise(store.index('workId').getAll(workId));
+    } catch {
+      const all = await reqToPromise(store.getAll());
+      records = all.filter((r) => r && r.workId === workId);
+    }
+  } else {
+    const all = await reqToPromise(store.getAll());
+    records = all.filter((r) => r && r.workId === workId);
+  }
+  return records
+    .map(normalizeReadingSession)
+    .sort((a, b) => a.completedAt.localeCompare(b.completedAt));
 }
