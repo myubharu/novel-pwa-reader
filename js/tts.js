@@ -6,6 +6,45 @@ export function isSpeechSynthesisSupported() {
   );
 }
 
+export function normalizeTextForTts(text) {
+  if (typeof text !== 'string') return '';
+  let result = text;
+
+  // 1a. Repeated standalone "I-I" (or "I-I-I") -> "I, I" for a natural hesitation pause
+  result = result.replace(/\b(i)((?:-i)+)\b/gi, (_, _first, rest) => {
+    return 'I' + rest.replace(/-i/gi, ', I');
+  });
+
+  // 1b. Single-letter stutter (e.g., "Y-yes", "U-Um", "W-wait") -> keep trailing word ($2)
+  // Keeps normal compounds like "T-shirt", "x-ray", "well-known" intact.
+  let prev;
+  do {
+    prev = result;
+    result = result.replace(/\b([A-Za-z])-(\1[A-Za-z]+)\b/gi, '$2');
+  } while (result !== prev);
+
+  // 2. Two-letter consonant digraph stutter (limited to th/wh/sh/ch/st to avoid "re-read" etc.)
+  result = result.replace(/\b(th|wh|sh|ch|st)-(\1[A-Za-z]+)\b/gi, '$2');
+
+  // 3. Separate glued ellipses and dashes for smoother TTS prosody
+  // Leading ellipsis at start of paragraph -> remove so intonation doesn't break
+  result = result.replace(/^\s*(?:…|\.{2,})\s*/g, '');
+  // Ellipsis immediately after an opening quote/bracket (e.g., "...OK.") -> short comma pause
+  result = result.replace(/(["“‘'(\[])\s*(?:…|\.{2,})\s*/g, '$1, ');
+  // Remaining ellipses -> space-separated
+  result = result.replace(/\s*(?:…|\.{2,})\s*/g, ' ... ');
+  // Em-dash (—) and double hyphen (--) -> space-separated
+  result = result.replace(/\s*(—|-{2,})\s*/g, ' $1 ');
+
+  // 4. Stabilize all-caps "OK" pronunciation
+  result = result.replace(/\bOK\b/g, 'okay');
+
+  // 5. Collapse consecutive spaces
+  result = result.replace(/\s+/g, ' ').trim();
+
+  return result;
+}
+
 function normalizeLang(lang) {
   return String(lang || '').replace('_', '-').toLowerCase();
 }
@@ -264,8 +303,14 @@ export class TtsController {
       this._pickEnglishVoice();
     }
 
-    const text = String(this.paragraphs[this.currentIndex]).trim();
-    const utterance = new SpeechSynthesisUtterance(text);
+    const rawText = String(this.paragraphs[this.currentIndex] || '').trim();
+    const spokenText = normalizeTextForTts(rawText);
+    if (!spokenText) {
+      this.currentIndex += 1;
+      this._speakCurrent();
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(spokenText);
     utterance.lang = this._selectedVoice ? this._selectedVoice.lang : 'en-US';
     if (this._selectedVoice) {
       utterance.voice = this._selectedVoice;
