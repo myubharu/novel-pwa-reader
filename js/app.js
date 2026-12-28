@@ -10,6 +10,7 @@ import {
   renderEpisodeListView,
   renderReaderView,
 } from './views.js';
+import { renderVocabView } from './vocabView.js';
 
 const appRoot = document.getElementById('app');
 const settingsModal = document.getElementById('settings-modal');
@@ -321,6 +322,9 @@ function parseRoute(hash) {
   if (parts[0] === 'import') {
     return { name: 'import' };
   }
+  if (parts[0] === 'vocab') {
+    return { name: 'vocab' };
+  }
   if (parts[0] === 'work' && parts[1]) {
     return { name: 'work', workId: parts[1] };
   }
@@ -372,6 +376,9 @@ async function renderCurrentRoute() {
   let cleanup = null;
   if (route.name === 'import') {
     cleanup = await renderImportView(appRoot, ctx);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  } else if (route.name === 'vocab') {
+    cleanup = await renderVocabView(appRoot, ctx);
     window.scrollTo({ top: 0, behavior: 'auto' });
   } else if (route.name === 'work') {
     cleanup = await renderEpisodeListView(appRoot, ctx, route.workId);

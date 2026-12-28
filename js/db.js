@@ -1,10 +1,11 @@
 const DB_NAME = 'novel-pwa-reader-db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const STORE_WORKS = 'works';
 const STORE_PROGRESS = 'progress';
 const STORE_DAILY_LOGS = 'dailyLogs';
 const STORE_READING_SESSIONS = 'readingSessions';
 const STORE_WORD_STOCKS = 'wordStocks';
+const STORE_WORD_NOTES = 'wordNotes';
 
 const MIN_VALID_READING_SECONDS = 5;
 const MIN_VALID_WPM = 20;
@@ -99,6 +100,9 @@ export function openDB() {
         stockStore.createIndex('workId', 'workId', { unique: false });
         stockStore.createIndex('chapterKey', 'chapterKey', { unique: false });
         stockStore.createIndex('status', 'status', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_WORD_NOTES)) {
+        db.createObjectStore(STORE_WORD_NOTES, { keyPath: 'word' });
       }
     };
 
@@ -843,4 +847,233 @@ export async function getAllWordStocks() {
     .filter((r) => r && typeof r.id === 'string')
     .map(normalizeWordStockRecord)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function deleteWordStocksByWord(rawWord) {
+  const targetWord = normalizeStockWord(rawWord);
+  if (!targetWord) return 0;
+
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_WORD_STOCKS], 'readwrite');
+    const store = tx.objectStore(STORE_WORD_STOCKS);
+    let deletedCount = 0;
+
+    const getAllReq = store.getAll();
+    getAllReq.onsuccess = () => {
+      const all = getAllReq.result || [];
+      for (const rec of all) {
+        if (rec && normalizeStockWord(rec.word || rec.surface) === targetWord) {
+          store.delete(rec.id);
+          deletedCount += 1;
+        }
+      }
+    };
+    getAllReq.onerror = () => reject(getAllReq.error);
+
+    tx.oncomplete = () => resolve(deletedCount);
+    tx.onerror = () => reject(tx.error || new Error('単語ストックの削除に失敗しました'));
+    tx.onabort = () => reject(tx.error || new Error('トランザクションが中断されました'));
+  });
+}
+
+function createEmptyWordNote(word) {
+  return {
+    word,
+    meaning: '',
+    mastered: false,
+    reviewCount: 0,
+    lastReviewedAt: null,
+    updatedAt: '',
+  };
+}
+
+function normalizeWordNoteRecord(wordKey, record) {
+  const word = normalizeStockWord(wordKey || (record && record.word) || '');
+  if (!record) return createEmptyWordNote(word);
+  return {
+    word,
+    meaning: typeof record.meaning === 'string' ? record.meaning : '',
+    mastered: Boolean(record.mastered),
+    reviewCount: Math.max(0, Math.round(Number(record.reviewCount) || 0)),
+    lastReviewedAt:
+      typeof record.lastReviewedAt === 'string' && record.lastReviewedAt
+        ? record.lastReviewedAt
+        : null,
+    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : '',
+  };
+}
+
+export async function getWordNote(rawWord) {
+  const word = normalizeStockWord(rawWord);
+  if (!word) return null;
+  const db = await openDB();
+  const tx = db.transaction([STORE_WORD_NOTES], 'readonly');
+  const record = await reqToPromise(tx.objectStore(STORE_WORD_NOTES).get(word));
+  return record ? normalizeWordNoteRecord(word, record) : null;
+}
+
+export async function getAllWordNotes() {
+  const db = await openDB();
+  const tx = db.transaction([STORE_WORD_NOTES], 'readonly');
+  const records = await reqToPromise(tx.objectStore(STORE_WORD_NOTES).getAll());
+  return records
+    .filter((r) => r && typeof r.word === 'string')
+    .map((r) => normalizeWordNoteRecord(r.word, r));
+}
+
+export async function saveWordNote(note) {
+  const word = normalizeStockWord(note && note.word);
+  if (!word) {
+    throw new Error('単語が指定されていません。');
+  }
+
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_WORD_NOTES], 'readwrite');
+    const store = tx.objectStore(STORE_WORD_NOTES);
+    let saved = null;
+
+    const getReq = store.get(word);
+    getReq.onsuccess = () => {
+      const existing = normalizeWordNoteRecord(word, getReq.result);
+      saved = {
+        word,
+        meaning:
+          note.meaning !== undefined
+            ? String(note.meaning ?? '').trim()
+            : existing.meaning,
+        mastered:
+          note.mastered !== undefined ? Boolean(note.mastered) : existing.mastered,
+        reviewCount:
+          note.reviewCount !== undefined
+            ? Math.max(0, Math.round(Number(note.reviewCount) || 0))
+            : existing.reviewCount,
+        lastReviewedAt:
+          note.lastReviewedAt !== undefined
+            ? note.lastReviewedAt || null
+            : existing.lastReviewedAt,
+        updatedAt: new Date().toISOString(),
+      };
+      store.put(saved);
+    };
+    getReq.onerror = () => reject(getReq.error);
+
+    tx.oncomplete = () => resolve(saved);
+    tx.onerror = () => reject(tx.error || new Error('単語メモの保存に失敗しました'));
+    tx.onabort = () => reject(tx.error || new Error('トランザクションが中断されました'));
+  });
+}
+
+export async function getAggregatedVocabulary() {
+  const db = await openDB();
+  const tx = db.transaction(
+    [STORE_WORKS, STORE_WORD_STOCKS, STORE_WORD_NOTES],
+    'readonly'
+  );
+  const worksStore = tx.objectStore(STORE_WORKS);
+  const stocksStore = tx.objectStore(STORE_WORD_STOCKS);
+  const notesStore = tx.objectStore(STORE_WORD_NOTES);
+
+  const [works, rawStocks, rawNotes] = await Promise.all([
+    reqToPromise(worksStore.getAll()),
+    reqToPromise(stocksStore.getAll()),
+    reqToPromise(notesStore.getAll()),
+  ]);
+
+  const workTitleMap = new Map();
+  const chapterMetaMap = new Map();
+  const autoMeaningMap = new Map();
+
+  for (const work of works || []) {
+    if (!work || !work.workId) continue;
+    workTitleMap.set(work.workId, work.title || work.workId);
+    const sortedChapters = sortChaptersById(work.chapters || []);
+    sortedChapters.forEach((ch, idx) => {
+      if (!ch || !ch.chapterId) return;
+      chapterMetaMap.set(buildChapterKey(work.workId, ch.chapterId), {
+        chapterTitle: ch.title || ch.chapterId,
+        chapterNumber: idx + 1,
+      });
+      if (Array.isArray(ch.vocab)) {
+        for (const v of ch.vocab) {
+          if (!v || typeof v.word !== 'string' || typeof v.meaning !== 'string') continue;
+          const normKey = normalizeStockWord(v.word);
+          const trimmedMeaning = v.meaning.trim();
+          if (normKey && trimmedMeaning && !autoMeaningMap.has(normKey)) {
+            autoMeaningMap.set(normKey, trimmedMeaning);
+          }
+        }
+      }
+    });
+  }
+
+  const noteMap = new Map();
+  for (const n of rawNotes || []) {
+    if (n && typeof n.word === 'string') {
+      const normalized = normalizeWordNoteRecord(n.word, n);
+      noteMap.set(normalized.word, normalized);
+    }
+  }
+
+  const groups = new Map();
+  for (const raw of rawStocks || []) {
+    if (!raw || typeof raw.id !== 'string') continue;
+    const stock = normalizeWordStockRecord(raw);
+    if (!stock.word) continue;
+    let bucket = groups.get(stock.word);
+    if (!bucket) {
+      bucket = [];
+      groups.set(stock.word, bucket);
+    }
+    bucket.push(stock);
+  }
+
+  const aggregated = [];
+  for (const [word, stocks] of groups.entries()) {
+    stocks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const latest = stocks[0];
+    const workIdSet = new Set();
+    const occurrences = stocks.map((s) => {
+      workIdSet.add(s.workId);
+      const chMeta = chapterMetaMap.get(buildChapterKey(s.workId, s.chapterId));
+      return {
+        id: s.id,
+        workId: s.workId,
+        workTitle: workTitleMap.get(s.workId) || s.workId,
+        chapterId: s.chapterId,
+        chapterTitle: chMeta ? chMeta.chapterTitle : s.chapterId,
+        chapterNumber: chMeta ? chMeta.chapterNumber : null,
+        contextSentence: s.contextSentence,
+        paragraphIndex: s.paragraphIndex,
+        createdAt: s.createdAt,
+      };
+    });
+
+    const note = noteMap.get(word) || createEmptyWordNote(word);
+    const autoMeaning = autoMeaningMap.get(word) || '';
+
+    aggregated.push({
+      word,
+      displayWord: latest.surface || word,
+      count: stocks.length,
+      latestAt: latest.createdAt || '',
+      workIds: [...workIdSet],
+      occurrences,
+      meaning: note.meaning,
+      autoMeaning,
+      mastered: note.mastered,
+      reviewCount: note.reviewCount,
+      lastReviewedAt: note.lastReviewedAt,
+    });
+  }
+
+  aggregated.sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    const timeCmp = b.latestAt.localeCompare(a.latestAt);
+    if (timeCmp !== 0) return timeCmp;
+    return a.word.localeCompare(b.word);
+  });
+
+  return aggregated;
 }

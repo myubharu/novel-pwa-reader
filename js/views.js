@@ -18,6 +18,7 @@ import {
   getChapterWordStocks,
   updateWordStockStatus,
   deleteWordStock,
+  getAggregatedVocabulary,
 } from './db.js';
 import { readJsonFile, parseAndValidateWorkJson } from './importer.js';
 import { TtsController, speakSingleWord } from './tts.js';
@@ -260,11 +261,13 @@ function buildDashboardHtml(dailyLogs, dailyGoalWords, readingSessions, works, f
 }
 
 export async function renderLibraryView(container, ctx) {
-  const [items, dailyLogs, readingSessions] = await Promise.all([
+  const [items, dailyLogs, readingSessions, aggregatedVocab] = await Promise.all([
     getAllWorksWithProgress(),
     getAllDailyLogs(),
     getAllReadingSessions(),
+    getAggregatedVocabulary(),
   ]);
+  const unmasteredVocabCount = aggregatedVocab.filter((v) => !v.mastered).length;
 
   const itemsWithWords = items.map(({ work, progress }) => ({
     work,
@@ -393,9 +396,17 @@ export async function renderLibraryView(container, ctx) {
     <header class="top-header">
       <h1 class="header-title">英語多読リーダー</h1>
       <div class="header-actions">
+        <button type="button" class="header-manage-btn" id="open-vocab-btn" aria-label="マイ単語帳">
+          <span>単語帳</span>
+          ${
+            unmasteredVocabCount > 0
+              ? `<span class="header-count-badge">${unmasteredVocabCount}</span>`
+              : ''
+          }
+        </button>
         <button type="button" class="header-manage-btn" id="open-import-btn" aria-label="作品管理・インポート">
           ${ICONS.plus}
-          <span>作品管理</span>
+          <span>管理</span>
         </button>
         <button type="button" class="icon-btn" id="open-settings-btn" aria-label="表示設定">Aa</button>
       </div>
@@ -488,6 +499,10 @@ export async function renderLibraryView(container, ctx) {
     bindChartInteractions(dashboardData.stats);
     bindMetricsInteractions();
   });
+
+  container
+    .querySelector('#open-vocab-btn')
+    .addEventListener('click', () => ctx.navigate('#vocab'));
 
   container
     .querySelector('#open-import-btn')
@@ -1161,15 +1176,18 @@ function buildWordStockSectionHtml(stocks) {
   return `
     <div class="word-stock-header">
       <h3 class="word-stock-title">📌 気になった単語（${totalCount} 語）</h3>
-      <button
-        type="button"
-        class="word-stock-copy-btn"
-        id="copy-stocked-words-btn"
-        ${unconfirmedCount === 0 ? 'disabled' : ''}
-      >
-        ${ICONS.copy}
-        <span>未確認単語をコピー</span>
-      </button>
+      <div class="word-stock-header-actions">
+        <a href="#vocab" class="word-stock-vocab-link" id="open-vocab-from-reader-link">単語帳で復習する</a>
+        <button
+          type="button"
+          class="word-stock-copy-btn"
+          id="copy-stocked-words-btn"
+          ${unconfirmedCount === 0 ? 'disabled' : ''}
+        >
+          ${ICONS.copy}
+          <span>未確認単語をコピー</span>
+        </button>
+      </div>
     </div>
     ${listBodyHtml}
   `;

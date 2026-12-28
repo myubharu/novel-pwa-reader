@@ -206,3 +206,35 @@ export function highlightWordInSentenceHtml(sentence, normalizedWord) {
 
   return html;
 }
+
+export function maskWordInSentenceHtml(sentence, normalizedWord) {
+  const source = String(sentence ?? '');
+  const target = normalizeTokenWord(normalizedWord);
+  if (!source) return '';
+  if (!target) return escapeTokenHtml(source);
+
+  let html = '';
+  let lastIndex = 0;
+  ENGLISH_TOKEN_REGEX.lastIndex = 0;
+  let match;
+
+  while ((match = ENGLISH_TOKEN_REGEX.exec(source)) !== null) {
+    const start = match.index;
+    const surface = match[0];
+    if (start > lastIndex) {
+      html += escapeTokenHtml(source.slice(lastIndex, start));
+    }
+    if (normalizeTokenWord(surface) === target) {
+      html += `<span class="fc-blank">_____</span>`;
+    } else {
+      html += escapeTokenHtml(surface);
+    }
+    lastIndex = start + surface.length;
+  }
+
+  if (lastIndex < source.length) {
+    html += escapeTokenHtml(source.slice(lastIndex));
+  }
+
+  return html;
+}
