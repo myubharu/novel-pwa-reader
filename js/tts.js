@@ -100,6 +100,35 @@ export function speakVoicePreview(
   return true;
 }
 
+export function speakSingleWord(
+  word,
+  { voiceURI = '', rate = 1.0, activeTts = null } = {}
+) {
+  if (!isSpeechSynthesisSupported()) {
+    return { spoken: false, reason: 'unsupported' };
+  }
+  if (activeTts && activeTts.status === 'playing') {
+    return { spoken: false, reason: 'busy' };
+  }
+
+  const spokenText = normalizeTextForTts(String(word || '').trim());
+  if (!spokenText) {
+    return { spoken: false, reason: 'empty' };
+  }
+
+  window.speechSynthesis.cancel();
+  const voice = resolveEnglishVoice(voiceURI);
+  const utterance = new SpeechSynthesisUtterance(spokenText);
+  utterance.lang = voice ? voice.lang : 'en-US';
+  if (voice) {
+    utterance.voice = voice;
+  }
+  utterance.rate = Number(rate) || 1.0;
+
+  window.speechSynthesis.speak(utterance);
+  return { spoken: true, reason: null };
+}
+
 export class TtsController {
   constructor({ rate = 1.0, voiceURI = '', onStateChange = () => {} } = {}) {
     this.supported = isSpeechSynthesisSupported();

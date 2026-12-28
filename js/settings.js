@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   speechRate: 1.0,
   voiceURI: '',
   dailyGoalWords: 1000,
+  wordMarkEnabled: true,
 };
 
 const THEME_COLORS = {
@@ -43,6 +44,10 @@ export function loadSettings() {
       dailyGoalWords: Math.round(
         clamp(parsed.dailyGoalWords, 100, 100000, DEFAULT_SETTINGS.dailyGoalWords)
       ),
+      wordMarkEnabled:
+        typeof parsed.wordMarkEnabled === 'boolean'
+          ? parsed.wordMarkEnabled
+          : DEFAULT_SETTINGS.wordMarkEnabled,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -75,6 +80,10 @@ export function saveSettings(partial) {
       partial.dailyGoalWords !== undefined
         ? Math.round(clamp(partial.dailyGoalWords, 100, 100000, current.dailyGoalWords))
         : current.dailyGoalWords,
+    wordMarkEnabled:
+      partial.wordMarkEnabled !== undefined
+        ? Boolean(partial.wordMarkEnabled)
+        : current.wordMarkEnabled,
   };
 
   try {

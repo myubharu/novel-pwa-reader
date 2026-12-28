@@ -20,6 +20,8 @@
   --bg-header: rgba(255, 255, 255, 0.94);
   --bg-ja: #F1F5F9;
   --bg-speaking: #EFF6FF;
+  --word-hl-bg: rgba(245, 158, 11, 0.18);
+  --word-hl-line: #D97706;
   --border-color: #E2E8F0;
   --border-strong: #CBD5E1;
   --text-primary: #1E293B;
@@ -45,6 +47,8 @@
   --bg-header: rgba(251, 247, 238, 0.95);
   --bg-ja: #EFE6D5;
   --bg-speaking: #F3E5C8;
+  --word-hl-bg: rgba(180, 83, 9, 0.15);
+  --word-hl-line: #B45309;
   --border-color: #DFD3BC;
   --border-strong: #C9B99B;
   --text-primary: #3A2E20;
@@ -70,6 +74,8 @@
   --bg-header: rgba(15, 23, 42, 0.94);
   --bg-ja: #162032;
   --bg-speaking: #1E3354;
+  --word-hl-bg: rgba(251, 191, 36, 0.22);
+  --word-hl-line: #FBBF24;
   --border-color: #334155;
   --border-strong: #475569;
   --text-primary: #E2E8F0;
@@ -224,6 +230,12 @@ button {
   background: var(--accent);
   border-color: var(--accent);
   color: #FFFFFF;
+}
+
+.pill-toggle-compact {
+  height: 34px;
+  padding: 0 9px;
+  font-size: 0.75rem;
 }
 
 [data-theme="dark"] .pill-toggle-btn[aria-pressed="true"] {
@@ -1411,6 +1423,7 @@ button {
 }
 
 .paragraph-card {
+  position: relative;
   padding: 12px 14px;
   border-radius: var(--radius-md);
   background: var(--bg-surface);
@@ -1419,6 +1432,40 @@ button {
   cursor: pointer;
   user-select: text;
   transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.paragraph-card-bar {
+  float: right;
+  margin: -2px -2px 2px 8px;
+}
+
+.para-ja-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-page);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.para-ja-toggle-btn:hover,
+.para-ja-toggle-btn:active {
+  background: var(--bg-surface-alt);
+  color: var(--text-primary);
+}
+
+.para-ja-toggle-btn.is-open {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
 }
 
 .paragraph-card:active {
@@ -1437,6 +1484,210 @@ button {
   line-height: var(--reader-line-height);
   color: var(--text-primary);
   letter-spacing: 0.01em;
+}
+
+.word-token {
+  border-radius: 4px;
+  padding: 0 1px;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.paragraph-list.is-word-mark-on .word-token {
+  cursor: pointer;
+}
+
+.paragraph-list.is-word-mark-on .word-token:hover {
+  background: var(--bg-surface-alt);
+}
+
+.word-token.is-stocked {
+  background: var(--word-hl-bg) !important;
+  border-bottom: 1.5px dashed var(--word-hl-line);
+}
+
+/* End-of-Chapter Stocked Words Section */
+.word-stock-section {
+  margin-top: 24px;
+  padding: 14px 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.word-stock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.word-stock-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.word-stock-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-page);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.word-stock-copy-btn:hover:not(:disabled),
+.word-stock-copy-btn:active:not(:disabled) {
+  background: var(--bg-surface-alt);
+  color: var(--text-primary);
+}
+
+.word-stock-copy-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.word-stock-empty {
+  margin: 4px 0 2px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.word-stock-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.word-stock-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: opacity 0.18s ease;
+}
+
+.word-stock-item.is-checked {
+  opacity: 0.56;
+}
+
+.word-stock-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stock-word-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 1.02rem;
+  font-weight: 800;
+  text-align: left;
+}
+
+.word-stock-item.is-checked .stock-word-text {
+  text-decoration: line-through;
+}
+
+.stock-word-speaker {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.stock-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.stock-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.stock-check-btn.is-checked {
+  background: var(--success-soft);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.stock-delete-btn:hover,
+.stock-delete-btn:active {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.stock-context {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.stock-context-hit {
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+.stock-dict-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.dict-link-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.dict-link-chip:hover,
+.dict-link-chip:active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
 }
 
 .paragraph-ja {
@@ -2005,4 +2256,15 @@ button {
 .toast.toast-success {
   background: #14532D;
   color: #F0FDF4;
+}
+
+.toast.toast-micro {
+  align-self: center;
+  width: auto;
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: rgba(30, 41, 59, 0.9);
+  color: #F8FAFC;
 }

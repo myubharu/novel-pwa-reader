@@ -27,14 +27,26 @@ let renderSeq = 0;
 
 /* ---------- Toast ---------- */
 function showToast(message, type = 'info') {
+  if (type === 'micro') {
+    toastRegion.querySelectorAll('.toast-micro').forEach((old) => old.remove());
+  }
+
   const el = document.createElement('div');
-  el.className = `toast ${type === 'error' ? 'toast-error' : type === 'success' ? 'toast-success' : ''}`;
+  const typeClass =
+    type === 'error'
+      ? 'toast-error'
+      : type === 'success'
+        ? 'toast-success'
+        : type === 'micro'
+          ? 'toast-micro'
+          : '';
+  el.className = `toast ${typeClass}`.trim();
   el.textContent = message;
   toastRegion.appendChild(el);
 
   requestAnimationFrame(() => el.classList.add('is-visible'));
 
-  const duration = type === 'error' ? 4200 : 2600;
+  const duration = type === 'error' ? 4200 : type === 'micro' ? 1000 : 2600;
   setTimeout(() => {
     el.classList.remove('is-visible');
     setTimeout(() => el.remove(), 220);

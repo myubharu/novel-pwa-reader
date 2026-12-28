@@ -14,15 +14,22 @@ import {
   removeLatestReadingSessionForToday,
   getAllReadingSessions,
   getReadingSessionsByWork,
+  toggleWordStock,
+  getChapterWordStocks,
+  updateWordStockStatus,
+  deleteWordStock,
 } from './db.js';
 import { readJsonFile, parseAndValidateWorkJson } from './importer.js';
-import { TtsController } from './tts.js';
+import { TtsController, speakSingleWord } from './tts.js';
 import { VALID_RATES } from './settings.js';
 import {
   countChapterWords,
   countWorkWords,
   formatWordCount,
   getMilestoneProgress,
+  tokenizeEnglishParagraphHtml,
+  extractContextSentence,
+  highlightWordInSentenceHtml,
 } from './wordCount.js';
 import {
   getLocalDateKey,
@@ -70,6 +77,8 @@ const ICONS = {
   flame: `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M13.5 2.3c.4 2.5-1.1 4.2-2.2 5.4-1.3 1.4-2.5 2.7-2.5 4.8 0 1.4.8 2.6 2 3.2-.4-.8-.3-1.9.4-2.8.4-.5.9-.9 1.3-1.4.2 1.2 1.1 2 1.8 2.8.8.9 1.2 1.8 1.2 2.9 0 1.3-.6 2.4-1.6 3.1 2.9-.7 5.1-3.3 5.1-6.5 0-3.1-1.9-5.5-3.4-7.4-.9-1.2-1.8-2.4-2.1-4.1zM12 21.5c-3.9 0-7-3-7-6.9 0-2.8 1.5-5.1 3.2-7 .4-.5 1.1-.1 1 .5-.3 1.5.2 2.7 1.1 3.6-.1-2.2 1.1-3.8 2.4-5.2 1.1-1.2 2-2.3 1.8-4.1 0-.4.4-.6.8-.4 2.4 1.6 4.7 4.7 4.7 9.6 0 5.5-3.6 9.9-8 9.9z"/></svg>`,
   trophy: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
   plus: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+  volume: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>`,
+  copy: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
 };
 
 function buildModeWpmBadgesHtml(wpmStats) {
@@ -1058,13 +1067,122 @@ export async function renderEpisodeListView(container, ctx, workId) {
   return () => {};
 }
 
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    textarea.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function buildWordStockSectionHtml(stocks) {
+  const unconfirmedCount = stocks.filter((s) => s.status !== 'checked').length;
+  const totalCount = stocks.length;
+
+  const listBodyHtml =
+    totalCount === 0
+      ? `<p class="word-stock-empty">英文中の気になる単語をタップすると、ここに自動でまとまります</p>`
+      : `
+        <ul class="word-stock-list">
+          ${stocks
+            .map((stock) => {
+              const isChecked = stock.status === 'checked';
+              const encoded = encodeURIComponent(stock.word);
+              const weblioUrl = `https://ejje.weblio.jp/content/${encoded}`;
+              const eijiroUrl = `https://eow.alc.co.jp/search?q=${encoded}`;
+              const gtransUrl = `https://translate.google.com/?sl=en&tl=ja&text=${encoded}`;
+
+              return `
+                <li class="word-stock-item ${isChecked ? 'is-checked' : ''}" data-stock-id="${escapeHtml(stock.id)}">
+                  <div class="word-stock-row-top">
+                    <button
+                      type="button"
+                      class="stock-word-btn"
+                      data-speak-word="${escapeHtml(stock.word)}"
+                      aria-label="${escapeHtml(stock.word)} を発音する"
+                    >
+                      <span class="stock-word-text">${escapeHtml(stock.word)}</span>
+                      <span class="stock-word-speaker" aria-hidden="true">${ICONS.volume}</span>
+                    </button>
+                    <div class="stock-item-actions">
+                      <button
+                        type="button"
+                        class="stock-action-btn stock-check-btn ${isChecked ? 'is-checked' : ''}"
+                        data-toggle-stock-status="${escapeHtml(stock.id)}"
+                        data-next-status="${isChecked ? 'stocked' : 'checked'}"
+                        aria-pressed="${isChecked ? 'true' : 'false'}"
+                        aria-label="${escapeHtml(stock.word)} を${isChecked ? '未確認に戻す' : '確認済みにする'}"
+                        title="${isChecked ? '未確認に戻す' : '確認済みにする'}"
+                      >✓</button>
+                      <button
+                        type="button"
+                        class="stock-action-btn stock-delete-btn"
+                        data-delete-stock="${escapeHtml(stock.id)}"
+                        data-delete-word="${escapeHtml(stock.word)}"
+                        aria-label="${escapeHtml(stock.word)} を削除"
+                        title="削除"
+                      >×</button>
+                    </div>
+                  </div>
+                  ${
+                    stock.contextSentence
+                      ? `<p class="stock-context">${highlightWordInSentenceHtml(stock.contextSentence, stock.word)}</p>`
+                      : ''
+                  }
+                  <div class="stock-dict-links">
+                    <a href="${weblioUrl}" target="_blank" rel="noopener noreferrer" class="dict-link-chip">Weblio</a>
+                    <a href="${eijiroUrl}" target="_blank" rel="noopener noreferrer" class="dict-link-chip">英辞郎</a>
+                    <a href="${gtransUrl}" target="_blank" rel="noopener noreferrer" class="dict-link-chip">Google翻訳</a>
+                  </div>
+                </li>
+              `;
+            })
+            .join('')}
+        </ul>
+      `;
+
+  return `
+    <div class="word-stock-header">
+      <h3 class="word-stock-title">📌 気になった単語（${totalCount} 語）</h3>
+      <button
+        type="button"
+        class="word-stock-copy-btn"
+        id="copy-stocked-words-btn"
+        ${unconfirmedCount === 0 ? 'disabled' : ''}
+      >
+        ${ICONS.copy}
+        <span>未確認単語をコピー</span>
+      </button>
+    </div>
+    ${listBodyHtml}
+  `;
+}
+
 /* =========================================================
  * 3. Reader View
  * ========================================================= */
 export async function renderReaderView(container, ctx, workId, chapterId) {
-  const [work, initialProgress] = await Promise.all([
+  const [work, initialProgress, initialChapterStocks] = await Promise.all([
     getWork(workId),
     getProgress(workId),
+    getChapterWordStocks(workId, chapterId),
   ]);
 
   if (!work) {
@@ -1091,14 +1209,29 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
   let manualUnreadOverride = false;
   let allJaShown = false;
 
+  const currentSettings = ctx.getSettings();
+  let wordMarkEnabled = currentSettings.wordMarkEnabled !== false;
+  let chapterStocks = initialChapterStocks;
+  const activeStockedSet = new Set(
+    chapterStocks.filter((s) => s.status !== 'checked').map((s) => s.word)
+  );
+
   // Record that this chapter was opened
   await markChapterOpened(work.workId, chapter.chapterId);
 
   const paragraphsHtml = chapter.paragraphs
     .map(
       (p, idx) => `
-      <div class="paragraph-card" data-paragraph-index="${idx}" role="button" tabindex="0" aria-expanded="false">
-        <p class="paragraph-en">${escapeHtml(p.en)}</p>
+      <div class="paragraph-card" data-paragraph-index="${idx}" tabindex="0" aria-expanded="false">
+        <div class="paragraph-card-bar">
+          <button
+            type="button"
+            class="para-ja-toggle-btn"
+            aria-label="第${idx + 1}段落の日本語訳を表示または非表示"
+            aria-expanded="false"
+          >訳</button>
+        </div>
+        <p class="paragraph-en">${tokenizeEnglishParagraphHtml(p.en, activeStockedSet)}</p>
         <p class="paragraph-ja">${escapeHtml(p.ja)}</p>
       </div>
     `
@@ -1129,7 +1262,6 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
       `
       : '';
 
-  const currentSettings = ctx.getSettings();
   const speedButtonsHtml = VALID_RATES.map(
     (rate) => `
       <button
@@ -1148,7 +1280,18 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
       </button>
       <h1 class="header-title">${escapeHtml(chapter.title)}</h1>
       <div class="header-actions">
-        <button type="button" class="pill-toggle-btn" id="toggle-all-ja-btn" aria-pressed="false">全訳 OFF</button>
+        <button
+          type="button"
+          class="pill-toggle-btn pill-toggle-compact"
+          id="toggle-word-mark-btn"
+          aria-pressed="${wordMarkEnabled ? 'true' : 'false'}"
+        >${wordMarkEnabled ? '単語 ON' : '単語 OFF'}</button>
+        <button
+          type="button"
+          class="pill-toggle-btn pill-toggle-compact"
+          id="toggle-all-ja-btn"
+          aria-pressed="false"
+        >全訳 OFF</button>
         <button type="button" class="icon-btn" id="open-settings-btn" aria-label="表示設定">Aa</button>
       </div>
     </header>
@@ -1164,12 +1307,22 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
             </button>
           </div>
           <h2 class="chapter-heading">${escapeHtml(chapter.title)}</h2>
-          <p class="reader-tap-guide">英文をタップすると直下に日本語訳を表示します</p>
+          <p class="reader-tap-guide" id="reader-tap-guide">
+            ${
+              wordMarkEnabled
+                ? '単語タップで仮ストック / 右上の「訳」または余白タップで和訳表示'
+                : '英文をタップすると直下に日本語訳を表示します'
+            }
+          </p>
         </div>
 
-        <div class="paragraph-list" id="paragraph-list">
+        <div class="paragraph-list ${wordMarkEnabled ? 'is-word-mark-on' : ''}" id="paragraph-list">
           ${paragraphsHtml}
         </div>
+
+        <section class="word-stock-section" id="word-stock-section" aria-label="気になった単語リスト">
+          ${buildWordStockSectionHtml(chapterStocks)}
+        </section>
 
         ${vocabHtml}
 
@@ -1375,9 +1528,21 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     applyReadState(!isRead, { manual: true })
   );
 
-  // Paragraph tap toggle & All-JA toggle
+  // Paragraph tap toggle, Word Mark toggle, & End-of-Chapter Stock List
+  const paragraphListEl = container.querySelector('#paragraph-list');
   const paragraphCards = Array.from(container.querySelectorAll('.paragraph-card'));
   const toggleAllJaBtn = container.querySelector('#toggle-all-ja-btn');
+  const toggleWordMarkBtn = container.querySelector('#toggle-word-mark-btn');
+  const readerTapGuideEl = container.querySelector('#reader-tap-guide');
+  const wordStockSectionEl = container.querySelector('#word-stock-section');
+
+  function syncParagraphJaButton(card, isOpen) {
+    const btn = card.querySelector('.para-ja-toggle-btn');
+    if (btn) {
+      btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      btn.classList.toggle('is-open', isOpen);
+    }
+  }
 
   function syncAllJaButton() {
     const translatedCount = paragraphCards.filter((el) =>
@@ -1392,20 +1557,175 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     const nextOpen = !card.classList.contains('is-translated');
     card.classList.toggle('is-translated', nextOpen);
     card.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    syncParagraphJaButton(card, nextOpen);
     if (nextOpen) {
       jaPeekCount += 1;
     }
     syncAllJaButton();
   }
 
+  function syncWordTokenHighlightInChapter(normalizedWord, isHighlighted) {
+    if (!paragraphListEl || !normalizedWord) return;
+    paragraphListEl.querySelectorAll('.word-token').forEach((tokenEl) => {
+      if (tokenEl.dataset.word === normalizedWord) {
+        tokenEl.classList.toggle('is-stocked', isHighlighted);
+      }
+    });
+  }
+
+  function syncWordMarkUi() {
+    if (toggleWordMarkBtn) {
+      toggleWordMarkBtn.setAttribute('aria-pressed', wordMarkEnabled ? 'true' : 'false');
+      toggleWordMarkBtn.textContent = wordMarkEnabled ? '単語 ON' : '単語 OFF';
+    }
+    if (paragraphListEl) {
+      paragraphListEl.classList.toggle('is-word-mark-on', wordMarkEnabled);
+    }
+    if (readerTapGuideEl) {
+      readerTapGuideEl.textContent = wordMarkEnabled
+        ? '単語タップで仮ストック / 右上の「訳」または余白タップで和訳表示'
+        : '英文をタップすると直下に日本語訳を表示します';
+    }
+  }
+
+  function bindWordStockEvents() {
+    if (!wordStockSectionEl) return;
+
+    const copyBtn = wordStockSectionEl.querySelector('#copy-stocked-words-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const unconfirmed = chapterStocks.filter((s) => s.status !== 'checked');
+        if (unconfirmed.length === 0) return;
+
+        const textLines = unconfirmed.map((s) =>
+          s.contextSentence ? `${s.word}\n  ${s.contextSentence}` : s.word
+        );
+        const copied = await copyTextToClipboard(textLines.join('\n'));
+        if (copied) {
+          ctx.showToast(`未確認単語（${unconfirmed.length} 語）をコピーしました`, 'success');
+        } else {
+          ctx.showToast('クリップボードへのコピーに失敗しました', 'error');
+        }
+      });
+    }
+
+    wordStockSectionEl.querySelectorAll('[data-speak-word]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const word = btn.getAttribute('data-speak-word');
+        const settingsNow = ctx.getSettings();
+        const res = speakSingleWord(word, {
+          voiceURI: settingsNow.voiceURI,
+          rate: settingsNow.speechRate,
+          activeTts: tts,
+        });
+        if (!res.spoken && res.reason === 'busy') {
+          ctx.showToast('本文の読み上げ中は単語発音をスキップしました（一時停止後に試してください）');
+        } else if (!res.spoken && res.reason === 'unsupported') {
+          ctx.showToast('このブラウザは音声読み上げに対応していません', 'error');
+        }
+      });
+    });
+
+    wordStockSectionEl.querySelectorAll('[data-toggle-stock-status]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const stockId = btn.getAttribute('data-toggle-stock-status');
+        const nextStatus = btn.getAttribute('data-next-status');
+        const updated = await updateWordStockStatus(stockId, nextStatus);
+        if (!updated) return;
+
+        chapterStocks = await getChapterWordStocks(work.workId, chapter.chapterId);
+        syncWordTokenHighlightInChapter(updated.word, updated.status !== 'checked');
+        rerenderWordStockSection();
+      });
+    });
+
+    wordStockSectionEl.querySelectorAll('[data-delete-stock]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const stockId = btn.getAttribute('data-delete-stock');
+        const word = btn.getAttribute('data-delete-word');
+        await deleteWordStock(stockId);
+        chapterStocks = await getChapterWordStocks(work.workId, chapter.chapterId);
+        syncWordTokenHighlightInChapter(word, false);
+        rerenderWordStockSection();
+        ctx.showToast(`- ${word}`, 'micro');
+      });
+    });
+  }
+
+  function rerenderWordStockSection() {
+    if (!wordStockSectionEl) return;
+    wordStockSectionEl.innerHTML = buildWordStockSectionHtml(chapterStocks);
+    bindWordStockEvents();
+  }
+
+  bindWordStockEvents();
+
+  if (toggleWordMarkBtn) {
+    toggleWordMarkBtn.addEventListener('click', () => {
+      wordMarkEnabled = !wordMarkEnabled;
+      ctx.updateSettings({ wordMarkEnabled });
+      syncWordMarkUi();
+    });
+  }
+
   paragraphCards.forEach((card) => {
-    card.addEventListener('click', () => {
+    const jaBtn = card.querySelector('.para-ja-toggle-btn');
+    if (jaBtn) {
+      jaBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleParagraph(card);
+      });
+    }
+
+    card.addEventListener('click', async (e) => {
       // Do not toggle if the user is dragging to select text
       const selection = window.getSelection();
       if (selection && selection.toString().trim().length > 0) return;
+
+      const tokenEl = e.target.closest('.word-token');
+      if (tokenEl && wordMarkEnabled) {
+        // Stop propagation so Japanese translation (jaPeekCount) and TTS are untouched
+        e.stopPropagation();
+        const surface = tokenEl.textContent || '';
+        const word = tokenEl.dataset.word || '';
+        const charOffset = Number(tokenEl.dataset.charOffset);
+        const paragraphIdx = Number(card.getAttribute('data-paragraph-index')) || 0;
+        const rawParagraph =
+          (chapter.paragraphs[paragraphIdx] && chapter.paragraphs[paragraphIdx].en) || '';
+        const contextSentence = extractContextSentence(
+          rawParagraph,
+          word,
+          Number.isFinite(charOffset) ? charOffset : -1
+        );
+
+        try {
+          const outcome = await toggleWordStock({
+            workId: work.workId,
+            chapterId: chapter.chapterId,
+            surface,
+            contextSentence,
+            paragraphIndex: paragraphIdx,
+          });
+          if (outcome.action === 'added' && outcome.stock) {
+            syncWordTokenHighlightInChapter(outcome.stock.word, true);
+            ctx.showToast(`+ ${outcome.stock.word}`, 'micro');
+          } else if (outcome.action === 'removed' && outcome.stock) {
+            syncWordTokenHighlightInChapter(outcome.stock.word, false);
+            ctx.showToast(`- ${outcome.stock.word}`, 'micro');
+          }
+          chapterStocks = await getChapterWordStocks(work.workId, chapter.chapterId);
+          rerenderWordStockSection();
+        } catch {
+          ctx.showToast('単語ストックの保存に失敗しました', 'error');
+        }
+        return;
+      }
+
       toggleParagraph(card);
     });
+
     card.addEventListener('keydown', (e) => {
+      if (e.target !== card) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         toggleParagraph(card);
@@ -1421,6 +1741,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     paragraphCards.forEach((card) => {
       card.classList.toggle('is-translated', nextState);
       card.setAttribute('aria-expanded', nextState ? 'true' : 'false');
+      syncParagraphJaButton(card, nextState);
     });
     syncAllJaButton();
   });

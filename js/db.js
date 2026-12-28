@@ -1,9 +1,10 @@
 const DB_NAME = 'novel-pwa-reader-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_WORKS = 'works';
 const STORE_PROGRESS = 'progress';
 const STORE_DAILY_LOGS = 'dailyLogs';
 const STORE_READING_SESSIONS = 'readingSessions';
+const STORE_WORD_STOCKS = 'wordStocks';
 
 const MIN_VALID_READING_SECONDS = 5;
 const MIN_VALID_WPM = 20;
@@ -90,6 +91,14 @@ export function openDB() {
         });
         sessionStore.createIndex('date', 'date', { unique: false });
         sessionStore.createIndex('workId', 'workId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_WORD_STOCKS)) {
+        const stockStore = db.createObjectStore(STORE_WORD_STOCKS, {
+          keyPath: 'id',
+        });
+        stockStore.createIndex('workId', 'workId', { unique: false });
+        stockStore.createIndex('chapterKey', 'chapterKey', { unique: false });
+        stockStore.createIndex('status', 'status', { unique: false });
       }
     };
 
@@ -668,4 +677,170 @@ export async function getReadingSessionsByWork(workId) {
   return records
     .map(normalizeReadingSession)
     .sort((a, b) => a.completedAt.localeCompare(b.completedAt));
+}
+
+export function normalizeStockWord(surface) {
+  return String(surface || '')
+    .trim()
+    .replace(/’/g, "'")
+    .toLowerCase();
+}
+
+export function buildChapterKey(workId, chapterId) {
+  return `${workId}::${chapterId}`;
+}
+
+export function buildWordStockId(workId, chapterId, normalizedWord) {
+  return `${workId}::${chapterId}::${normalizedWord}`;
+}
+
+function normalizeWordStockRecord(record) {
+  const workId = String(record.workId || '');
+  const chapterId = String(record.chapterId || '');
+  const word = normalizeStockWord(record.word || record.surface || '');
+  const chapterKey = record.chapterKey || buildChapterKey(workId, chapterId);
+  const id = record.id || buildWordStockId(workId, chapterId, word);
+
+  return {
+    id,
+    workId,
+    chapterId,
+    chapterKey,
+    word,
+    surface: String(record.surface || word),
+    contextSentence: String(record.contextSentence || ''),
+    paragraphIndex: Math.max(0, Math.floor(Number(record.paragraphIndex) || 0)),
+    status: record.status === 'checked' ? 'checked' : 'stocked',
+    createdAt: String(record.createdAt || ''),
+  };
+}
+
+function sortChapterWordStocks(list) {
+  return [...list].sort((a, b) => {
+    const statusOrderA = a.status === 'checked' ? 1 : 0;
+    const statusOrderB = b.status === 'checked' ? 1 : 0;
+    if (statusOrderA !== statusOrderB) return statusOrderA - statusOrderB;
+    if (a.paragraphIndex !== b.paragraphIndex) {
+      return a.paragraphIndex - b.paragraphIndex;
+    }
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+}
+
+export async function toggleWordStock({
+  workId,
+  chapterId,
+  surface,
+  contextSentence = '',
+  paragraphIndex = 0,
+}) {
+  const word = normalizeStockWord(surface);
+  if (!workId || !chapterId || !word) {
+    return { action: 'noop', stock: null };
+  }
+
+  const chapterKey = buildChapterKey(workId, chapterId);
+  const id = buildWordStockId(workId, chapterId, word);
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_WORD_STOCKS], 'readwrite');
+    const store = tx.objectStore(STORE_WORD_STOCKS);
+    let outcome = { action: 'noop', stock: null };
+
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      const existing = getReq.result;
+      if (existing && existing.status !== 'checked') {
+        store.delete(id);
+        outcome = { action: 'removed', stock: normalizeWordStockRecord(existing) };
+      } else {
+        const record = normalizeWordStockRecord({
+          id,
+          workId,
+          chapterId,
+          chapterKey,
+          word,
+          surface: String(surface || word).trim(),
+          contextSentence: String(contextSentence || '').trim(),
+          paragraphIndex,
+          status: 'stocked',
+          createdAt: new Date().toISOString(),
+        });
+        store.put(record);
+        outcome = { action: 'added', stock: record };
+      }
+    };
+    getReq.onerror = () => reject(getReq.error);
+
+    tx.oncomplete = () => resolve(outcome);
+    tx.onerror = () => reject(tx.error || new Error('単語ストックの保存に失敗しました'));
+    tx.onabort = () => reject(tx.error || new Error('トランザクションが中断されました'));
+  });
+}
+
+export async function getChapterWordStocks(workId, chapterId) {
+  const chapterKey = buildChapterKey(workId, chapterId);
+  const db = await openDB();
+  const tx = db.transaction([STORE_WORD_STOCKS], 'readonly');
+  const store = tx.objectStore(STORE_WORD_STOCKS);
+
+  let records = [];
+  if (typeof store.index === 'function') {
+    try {
+      records = await reqToPromise(store.index('chapterKey').getAll(chapterKey));
+    } catch {
+      const all = await reqToPromise(store.getAll());
+      records = all.filter((r) => r && r.chapterKey === chapterKey);
+    }
+  } else {
+    const all = await reqToPromise(store.getAll());
+    records = all.filter((r) => r && r.chapterKey === chapterKey);
+  }
+
+  return sortChapterWordStocks(records.map(normalizeWordStockRecord));
+}
+
+export async function updateWordStockStatus(id, status) {
+  const nextStatus = status === 'checked' ? 'checked' : 'stocked';
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_WORD_STOCKS], 'readwrite');
+    const store = tx.objectStore(STORE_WORD_STOCKS);
+    let updated = null;
+
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      const existing = getReq.result;
+      if (!existing) return;
+      updated = normalizeWordStockRecord({
+        ...existing,
+        status: nextStatus,
+      });
+      store.put(updated);
+    };
+    getReq.onerror = () => reject(getReq.error);
+
+    tx.oncomplete = () => resolve(updated);
+    tx.onerror = () => reject(tx.error || new Error('単語ステータスの更新に失敗しました'));
+    tx.onabort = () => reject(tx.error || new Error('トランザクションが中断されました'));
+  });
+}
+
+export async function deleteWordStock(id) {
+  const db = await openDB();
+  const tx = db.transaction([STORE_WORD_STOCKS], 'readwrite');
+  tx.objectStore(STORE_WORD_STOCKS).delete(id);
+  await txDone(tx);
+}
+
+export async function getAllWordStocks() {
+  const db = await openDB();
+  const tx = db.transaction([STORE_WORD_STOCKS], 'readonly');
+  const records = await reqToPromise(tx.objectStore(STORE_WORD_STOCKS).getAll());
+  return records
+    .filter((r) => r && typeof r.id === 'string')
+    .map(normalizeWordStockRecord)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
