@@ -1,3 +1,5 @@
+import { loadBasicDict, lookupWordSync } from './dict.js';
+
 const DB_NAME = 'novel-pwa-reader-db';
 const DB_VERSION = 5;
 const STORE_WORKS = 'works';
@@ -966,7 +968,7 @@ export async function saveWordNote(note) {
 }
 
 export async function getAggregatedVocabulary() {
-  const db = await openDB();
+  const [db, basicDict] = await Promise.all([openDB(), loadBasicDict()]);
   const tx = db.transaction(
     [STORE_WORKS, STORE_WORD_STOCKS, STORE_WORD_NOTES],
     'readonly'
@@ -983,7 +985,7 @@ export async function getAggregatedVocabulary() {
 
   const workTitleMap = new Map();
   const chapterMetaMap = new Map();
-  const autoMeaningMap = new Map();
+  const vocabMeaningMap = new Map();
 
   for (const work of works || []) {
     if (!work || !work.workId) continue;
@@ -1000,8 +1002,8 @@ export async function getAggregatedVocabulary() {
           if (!v || typeof v.word !== 'string' || typeof v.meaning !== 'string') continue;
           const normKey = normalizeStockWord(v.word);
           const trimmedMeaning = v.meaning.trim();
-          if (normKey && trimmedMeaning && !autoMeaningMap.has(normKey)) {
-            autoMeaningMap.set(normKey, trimmedMeaning);
+          if (normKey && trimmedMeaning && !vocabMeaningMap.has(normKey)) {
+            vocabMeaningMap.set(normKey, trimmedMeaning);
           }
         }
       }
@@ -1051,7 +1053,16 @@ export async function getAggregatedVocabulary() {
     });
 
     const note = noteMap.get(word) || createEmptyWordNote(word);
-    const autoMeaning = autoMeaningMap.get(word) || '';
+    const vocabMeaning = vocabMeaningMap.get(word) || '';
+    const dictHit = lookupWordSync(word, basicDict);
+    const dictMeaning = dictHit.found ? dictHit.meaning : '';
+    const dictLemma = dictHit.found ? dictHit.lemma : word;
+
+    // 3-tier meaning resolution: 1. user manual memo > 2. chapter vocab > 3. offline basic dict
+    const autoMeaning = vocabMeaning || dictMeaning || '';
+    const autoSource = vocabMeaning ? 'vocab' : dictMeaning ? 'dict' : null;
+    const resolvedMeaning = note.meaning || autoMeaning;
+    const resolvedSource = note.meaning ? 'user' : autoSource;
 
     aggregated.push({
       word,
@@ -1061,7 +1072,13 @@ export async function getAggregatedVocabulary() {
       workIds: [...workIdSet],
       occurrences,
       meaning: note.meaning,
+      vocabMeaning,
+      dictMeaning,
+      dictLemma,
       autoMeaning,
+      autoSource,
+      resolvedMeaning,
+      resolvedSource,
       mastered: note.mastered,
       reviewCount: note.reviewCount,
       lastReviewedAt: note.lastReviewedAt,

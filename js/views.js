@@ -18,10 +18,13 @@ import {
   getChapterWordStocks,
   updateWordStockStatus,
   deleteWordStock,
+  getAllWordNotes,
   getAggregatedVocabulary,
+  normalizeStockWord,
 } from './db.js';
 import { readJsonFile, parseAndValidateWorkJson } from './importer.js';
 import { TtsController, speakSingleWord } from './tts.js';
+import { loadBasicDict, lookupWord, lookupWordSync } from './dict.js';
 import { VALID_RATES } from './settings.js';
 import {
   countChapterWords,
@@ -1107,7 +1110,7 @@ async function copyTextToClipboard(text) {
   }
 }
 
-function buildWordStockSectionHtml(stocks) {
+function buildWordStockSectionHtml(stocks, resolveStockMeaning = () => null) {
   const unconfirmedCount = stocks.filter((s) => s.status !== 'checked').length;
   const totalCount = stocks.length;
 
@@ -1123,6 +1126,13 @@ function buildWordStockSectionHtml(stocks) {
               const weblioUrl = `https://ejje.weblio.jp/content/${encoded}`;
               const eijiroUrl = `https://eow.alc.co.jp/search?q=${encoded}`;
               const gtransUrl = `https://translate.google.com/?sl=en&tl=ja&text=${encoded}`;
+              const resolved = resolveStockMeaning(stock.word);
+              const sourceTagHtml =
+                resolved && resolved.source === 'vocab'
+                  ? '<span class="meaning-source-badge">話末</span>'
+                  : resolved && resolved.source === 'dict'
+                    ? '<span class="meaning-source-badge is-dict">辞書</span>'
+                    : '';
 
               return `
                 <li class="word-stock-item ${isChecked ? 'is-checked' : ''}" data-stock-id="${escapeHtml(stock.id)}">
@@ -1156,6 +1166,11 @@ function buildWordStockSectionHtml(stocks) {
                       >×</button>
                     </div>
                   </div>
+                  ${
+                    resolved && resolved.meaning
+                      ? `<p class="stock-inline-meaning">${sourceTagHtml}<span>${escapeHtml(resolved.meaning)}</span></p>`
+                      : ''
+                  }
                   ${
                     stock.contextSentence
                       ? `<p class="stock-context">${highlightWordInSentenceHtml(stock.contextSentence, stock.word)}</p>`
@@ -1197,11 +1212,14 @@ function buildWordStockSectionHtml(stocks) {
  * 3. Reader View
  * ========================================================= */
 export async function renderReaderView(container, ctx, workId, chapterId) {
-  const [work, initialProgress, initialChapterStocks] = await Promise.all([
-    getWork(workId),
-    getProgress(workId),
-    getChapterWordStocks(workId, chapterId),
-  ]);
+  const [work, initialProgress, initialChapterStocks, allWordNotes, basicDict] =
+    await Promise.all([
+      getWork(workId),
+      getProgress(workId),
+      getChapterWordStocks(workId, chapterId),
+      getAllWordNotes(),
+      loadBasicDict(),
+    ]);
 
   if (!work) {
     ctx.showToast('作品が見つかりませんでした。', 'error');
@@ -1221,6 +1239,41 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
   const prevChapter = chapterIndex > 0 ? work.chapters[chapterIndex - 1] : null;
   const nextChapter =
     chapterIndex + 1 < work.chapters.length ? work.chapters[chapterIndex + 1] : null;
+
+  // Build 3-tier meaning resolver for this chapter (user note > chapter/work vocab > offline basic dict)
+  const noteMeaningMap = new Map(
+    (allWordNotes || [])
+      .filter((n) => n && n.meaning)
+      .map((n) => [n.word, n.meaning])
+  );
+  const chapterVocabMap = new Map();
+  for (const ch of [chapter, ...work.chapters]) {
+    if (!ch || !Array.isArray(ch.vocab)) continue;
+    for (const v of ch.vocab) {
+      if (!v || typeof v.word !== 'string' || typeof v.meaning !== 'string') continue;
+      const key = normalizeStockWord(v.word);
+      const val = v.meaning.trim();
+      if (key && val && !chapterVocabMap.has(key)) {
+        chapterVocabMap.set(key, val);
+      }
+    }
+  }
+
+  function resolveStockMeaning(rawWord) {
+    const key = normalizeStockWord(rawWord);
+    if (!key) return null;
+    if (noteMeaningMap.has(key)) {
+      return { meaning: noteMeaningMap.get(key), source: 'user', lemma: key };
+    }
+    if (chapterVocabMap.has(key)) {
+      return { meaning: chapterVocabMap.get(key), source: 'vocab', lemma: key };
+    }
+    const dictRes = lookupWordSync(key, basicDict);
+    if (dictRes.found) {
+      return { meaning: dictRes.meaning, source: 'dict', lemma: dictRes.lemma };
+    }
+    return null;
+  }
 
   const savedPosition = initialProgress.chapterPositions[chapter.chapterId] || null;
   let isRead = initialProgress.readChapterIds.includes(chapter.chapterId);
@@ -1339,7 +1392,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
         </div>
 
         <section class="word-stock-section" id="word-stock-section" aria-label="気になった単語リスト">
-          ${buildWordStockSectionHtml(chapterStocks)}
+          ${buildWordStockSectionHtml(chapterStocks, resolveStockMeaning)}
         </section>
 
         ${vocabHtml}
@@ -1386,6 +1439,21 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
         </footer>
       </article>
     </main>
+
+    <div class="dict-bar" id="reader-dict-bar" hidden role="status" aria-live="polite">
+      <div class="dict-bar-inner">
+        <div class="dict-bar-text">
+          <span class="dict-bar-headword" id="dict-bar-headword"></span>
+          <span class="dict-bar-meaning" id="dict-bar-meaning"></span>
+        </div>
+        <div class="dict-bar-actions">
+          <button type="button" class="dict-bar-btn" id="dict-bar-speak-btn" aria-label="単語を発音">🔊</button>
+          <button type="button" class="dict-bar-btn dict-bar-stock-btn" id="dict-bar-stock-btn">解除</button>
+          <a href="#" target="_blank" rel="noopener noreferrer" class="dict-bar-btn dict-bar-link" id="dict-bar-weblio-link">辞書</a>
+          <button type="button" class="dict-bar-btn dict-bar-close-btn" id="dict-bar-close-btn" aria-label="辞書バーを閉じる">×</button>
+        </div>
+      </div>
+    </div>
 
     <aside class="tts-bar" aria-label="英語音声読み上げコントロール">
       <div class="tts-bar-inner" id="tts-bar-inner">
@@ -1672,11 +1740,154 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
 
   function rerenderWordStockSection() {
     if (!wordStockSectionEl) return;
-    wordStockSectionEl.innerHTML = buildWordStockSectionHtml(chapterStocks);
+    wordStockSectionEl.innerHTML = buildWordStockSectionHtml(
+      chapterStocks,
+      resolveStockMeaning
+    );
     bindWordStockEvents();
   }
 
   bindWordStockEvents();
+
+  // Bottom 1-line Offline Dictionary Bar (above TTS bar)
+  const dictBarEl = container.querySelector('#reader-dict-bar');
+  const dictBarHeadwordEl = container.querySelector('#dict-bar-headword');
+  const dictBarMeaningEl = container.querySelector('#dict-bar-meaning');
+  const dictBarSpeakBtn = container.querySelector('#dict-bar-speak-btn');
+  const dictBarStockBtn = container.querySelector('#dict-bar-stock-btn');
+  const dictBarWeblioLink = container.querySelector('#dict-bar-weblio-link');
+  const dictBarCloseBtn = container.querySelector('#dict-bar-close-btn');
+
+  let dictBarHideTimer = null;
+  let dictBarFadeTimer = null;
+  let dictBarState = null; // { surface, word, contextSentence, paragraphIndex, isStocked, lookup }
+
+  function clearDictBarTimers() {
+    if (dictBarHideTimer) {
+      clearTimeout(dictBarHideTimer);
+      dictBarHideTimer = null;
+    }
+    if (dictBarFadeTimer) {
+      clearTimeout(dictBarFadeTimer);
+      dictBarFadeTimer = null;
+    }
+  }
+
+  function hideDictBar() {
+    clearDictBarTimers();
+    if (!dictBarEl) return;
+    dictBarEl.classList.remove('is-visible');
+    dictBarFadeTimer = setTimeout(() => {
+      dictBarFadeTimer = null;
+      if (dictBarEl && !dictBarEl.classList.contains('is-visible')) {
+        dictBarEl.hidden = true;
+      }
+    }, 220);
+  }
+
+  function scheduleDictBarAutoHide() {
+    clearDictBarTimers();
+    dictBarHideTimer = setTimeout(() => {
+      dictBarHideTimer = null;
+      hideDictBar();
+    }, 4500);
+  }
+
+  function showDictBar(state) {
+    if (!dictBarEl) return;
+    dictBarState = state;
+    const { lookup, word, isStocked } = state;
+
+    const headword =
+      lookup && lookup.found && lookup.lemma && lookup.lemma !== lookup.query
+        ? `${lookup.query} → ${lookup.lemma}`
+        : (lookup && lookup.query) || word;
+
+    dictBarHeadwordEl.textContent = headword;
+
+    if (lookup && lookup.found && lookup.meaning) {
+      dictBarMeaningEl.textContent = lookup.meaning;
+      dictBarMeaningEl.classList.remove('is-missing');
+    } else {
+      const fallback = resolveStockMeaning(word);
+      if (fallback && fallback.meaning) {
+        dictBarMeaningEl.textContent = fallback.meaning;
+        dictBarMeaningEl.classList.remove('is-missing');
+      } else {
+        dictBarMeaningEl.textContent = '基礎辞書に未収録';
+        dictBarMeaningEl.classList.add('is-missing');
+      }
+    }
+
+    const searchTarget = (lookup && lookup.lemma) || word;
+    dictBarWeblioLink.href = `https://ejje.weblio.jp/content/${encodeURIComponent(searchTarget)}`;
+
+    dictBarStockBtn.textContent = isStocked ? '解除' : '📌追加';
+    dictBarStockBtn.classList.toggle('is-stocked', isStocked);
+    dictBarStockBtn.setAttribute(
+      'aria-label',
+      isStocked ? `${word} のストックを解除` : `${word} をストックに追加`
+    );
+
+    clearDictBarTimers();
+    dictBarEl.hidden = false;
+    requestAnimationFrame(() => {
+      if (dictBarEl) dictBarEl.classList.add('is-visible');
+    });
+    scheduleDictBarAutoHide();
+  }
+
+  dictBarCloseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    hideDictBar();
+  });
+
+  dictBarSpeakBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!dictBarState) return;
+    scheduleDictBarAutoHide();
+    const targetWord =
+      (dictBarState.lookup && dictBarState.lookup.found && dictBarState.lookup.lemma) ||
+      dictBarState.word;
+    const settingsNow = ctx.getSettings();
+    const res = speakSingleWord(targetWord, {
+      voiceURI: settingsNow.voiceURI,
+      rate: 1.0,
+      activeTts: tts,
+    });
+    if (!res.spoken && res.reason === 'busy') {
+      ctx.showToast('本文の読み上げ中は単語発音をスキップしました（一時停止後に試してください）');
+    }
+  });
+
+  dictBarStockBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!dictBarState) return;
+    try {
+      const outcome = await toggleWordStock({
+        workId: work.workId,
+        chapterId: chapter.chapterId,
+        surface: dictBarState.surface,
+        contextSentence: dictBarState.contextSentence,
+        paragraphIndex: dictBarState.paragraphIndex,
+      });
+      const nowStocked = outcome.action === 'added';
+      syncWordTokenHighlightInChapter(dictBarState.word, nowStocked);
+      chapterStocks = await getChapterWordStocks(work.workId, chapter.chapterId);
+      rerenderWordStockSection();
+      showDictBar({
+        ...dictBarState,
+        isStocked: nowStocked,
+      });
+    } catch {
+      ctx.showToast('単語ストックの更新に失敗しました', 'error');
+    }
+  });
+
+  dictBarWeblioLink.addEventListener('click', (e) => {
+    e.stopPropagation();
+    scheduleDictBarAutoHide();
+  });
 
   if (toggleWordMarkBtn) {
     toggleWordMarkBtn.addEventListener('click', () => {
@@ -1717,20 +1928,28 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
         );
 
         try {
-          const outcome = await toggleWordStock({
-            workId: work.workId,
-            chapterId: chapter.chapterId,
+          const [outcome, lookup] = await Promise.all([
+            toggleWordStock({
+              workId: work.workId,
+              chapterId: chapter.chapterId,
+              surface,
+              contextSentence,
+              paragraphIndex: paragraphIdx,
+            }),
+            lookupWord(surface),
+          ]);
+          const isNowStocked = outcome.action === 'added';
+          if (outcome.stock) {
+            syncWordTokenHighlightInChapter(outcome.stock.word, isNowStocked);
+          }
+          showDictBar({
             surface,
+            word: (outcome.stock && outcome.stock.word) || word,
             contextSentence,
             paragraphIndex: paragraphIdx,
+            isStocked: isNowStocked,
+            lookup,
           });
-          if (outcome.action === 'added' && outcome.stock) {
-            syncWordTokenHighlightInChapter(outcome.stock.word, true);
-            ctx.showToast(`+ ${outcome.stock.word}`, 'micro');
-          } else if (outcome.action === 'removed' && outcome.stock) {
-            syncWordTokenHighlightInChapter(outcome.stock.word, false);
-            ctx.showToast(`- ${outcome.stock.word}`, 'micro');
-          }
           chapterStocks = await getChapterWordStocks(work.workId, chapter.chapterId);
           rerenderWordStockSection();
         } catch {
@@ -2040,6 +2259,7 @@ export async function renderReaderView(container, ctx, workId, chapterId) {
     pauseReadingTimer();
     flushReadingPosition();
     isDisposed = true;
+    clearDictBarTimers();
     if (savePosTimer) clearTimeout(savePosTimer);
     if (observerTimer) clearTimeout(observerTimer);
     if (observer) observer.disconnect();

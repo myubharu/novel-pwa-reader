@@ -44,7 +44,7 @@ export function filterAndSortVocabulary(items, {
     if (workId !== 'all' && !(item.workIds || []).includes(workId)) return false;
     if (onlyMulti && item.count < 2) return false;
     if (q) {
-      const hay = `${item.word} ${item.displayWord} ${item.meaning} ${item.autoMeaning}`.toLowerCase();
+      const hay = `${item.word} ${item.displayWord} ${item.meaning} ${item.vocabMeaning || ''} ${item.dictMeaning || ''} ${item.autoMeaning || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -209,9 +209,15 @@ export async function renderVocabView(container, ctx) {
   function buildVocabCardHtml(item) {
     const latestOcc = item.occurrences[0] || null;
     const extraOccs = item.occurrences.slice(1);
-    const hasAutoHint = !item.meaning && Boolean(item.autoMeaning);
-    const placeholder = hasAutoHint
-      ? `候補: ${item.autoMeaning}`
+    const hasAutoMeaning = !item.meaning && Boolean(item.autoMeaning);
+    const autoSourceLabel =
+      item.autoSource === 'vocab'
+        ? '話末'
+        : item.autoSource === 'dict'
+          ? '辞書'
+          : '候補';
+    const placeholder = hasAutoMeaning
+      ? '手動メモで上書き入力...'
       : '訳メモを入力...';
 
     const extraExamplesHtml =
@@ -266,6 +272,16 @@ export async function renderVocabView(container, ctx) {
         </div>
 
         <div class="vocab-memo-wrap">
+          ${
+            hasAutoMeaning
+              ? `
+                <div class="vocab-auto-meaning-row">
+                  <span class="meaning-source-badge ${item.autoSource === 'dict' ? 'is-dict' : ''}">${autoSourceLabel}</span>
+                  <span class="vocab-auto-meaning-text">${escapeHtml(item.autoMeaning)}</span>
+                </div>
+              `
+              : ''
+          }
           <input
             type="text"
             class="vocab-memo-input"
@@ -274,18 +290,6 @@ export async function renderVocabView(container, ctx) {
             placeholder="${escapeHtml(placeholder)}"
             aria-label="${escapeHtml(item.word)} の訳メモ"
           >
-          ${
-            hasAutoHint
-              ? `
-                <button
-                  type="button"
-                  class="vocab-auto-hint-btn"
-                  data-apply-auto-word="${escapeHtml(item.word)}"
-                  data-apply-auto-text="${escapeHtml(item.autoMeaning)}"
-                >自動候補: ${escapeHtml(item.autoMeaning)}（タップで反映）</button>
-              `
-              : ''
-          }
         </div>
 
         ${
@@ -531,9 +535,9 @@ export async function renderVocabView(container, ctx) {
         ctx.showToast('メモを保存しました', 'micro');
 
         const card = input.closest('.vocab-card');
-        const hintBtn = card ? card.querySelector('.vocab-auto-hint-btn') : null;
-        if (hintBtn && saved.meaning) {
-          hintBtn.remove();
+        const autoRow = card ? card.querySelector('.vocab-auto-meaning-row') : null;
+        if (autoRow && saved.meaning) {
+          autoRow.remove();
         }
       };
 
@@ -652,16 +656,22 @@ export async function renderVocabView(container, ctx) {
         `
         : '';
 
+    const fcAutoLabel =
+      currentItem.autoSource === 'vocab'
+        ? '話末'
+        : currentItem.autoSource === 'dict'
+          ? '辞書'
+          : '自動候補';
     const meaningDisplayHtml = currentItem.meaning
       ? `<p class="fc-meaning-text">${escapeHtml(currentItem.meaning)}</p>`
       : currentItem.autoMeaning
         ? `
           <p class="fc-meaning-text">
-            <span class="fc-auto-tag">自動候補</span>
-            ${escapeHtml(currentItem.autoMeaning)}
+            <span class="meaning-source-badge ${currentItem.autoSource === 'dict' ? 'is-dict' : ''}">${fcAutoLabel}</span>
+            <span>${escapeHtml(currentItem.autoMeaning)}</span>
           </p>
         `
-        : `<p class="fc-meaning-empty">訳メモ未登録（下の欄からすぐ保存できます）</p>`;
+        : `<p class="fc-meaning-empty">基礎辞書に未収録（下の欄から訳メモを追記できます）</p>`;
 
     const examplesListHtml =
       currentItem.occurrences.length > 0

@@ -1,13 +1,15 @@
-const CACHE_VERSION = 'novel-pwa-reader-v10';
+const CACHE_VERSION = 'novel-pwa-reader-v11';
 
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css',
+  './data/basic-dict.json',
   './js/app.js',
   './js/dashboard.js',
   './js/db.js',
+  './js/dict.js',
   './js/importer.js',
   './js/settings.js',
   './js/tts.js',
